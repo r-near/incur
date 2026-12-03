@@ -249,6 +249,8 @@ my-cli --llms
 
 `.sync(SkillSync::new())` tunes generated skills (depth, include globs, suggestions), `.mcp(Mcp::new())` the MCP server (discovery mode, filters, instructions), and `.package(..)` names the package that generated commands run. See [agent discovery](https://github.com/wevm/incur#agent-discovery).
 
+The MCP server defaults to `Discovery::Progressive`: `tools/list` shows four catalog tools that search, describe, and call commands, so clients load schemas on demand. `.mcp(Mcp::new().discovery(Discovery::Direct))` lists every command as its own tool with its full input schema instead. `Mcp::new().serve_bare(true)` makes a bare `my-cli mcp` serve stdio like `--mcp`, which is how agent configs often register stdio servers.
+
 ### Call-to-actions
 
 Attach suggested next commands to data, streams, or errors.
@@ -318,6 +320,21 @@ An `async move` middleware can fail before the command runs or run code after `n
 ### Global options
 
 Every CLI gets `--filter-output`, `--format`, `--full-output`, `--help`, `--llms`, `--mcp`, `--json`, `--schema`, `--token-count`, `--token-limit`, `--token-offset`, `--update`, and `--version`. `.globals::<T>()` adds your own, read with `c.globals::<T>()`; `#[incur(env)]` fields read environment variables. See [global options](https://github.com/wevm/incur#global-options).
+
+### Output for scripts and agents
+
+By default, output matches the TypeScript package: errors go to stdout, usage errors exit 1, and piped output is TOON. Three opt-in settings change that for the CLI process; MCP and HTTP results are unchanged.
+
+```rust
+use incur::{Cli, Format};
+
+let cli = Cli::new("my-cli")
+    .errors_to_stderr(true) // error envelopes and messages on stderr, data on stdout
+    .usage_exit_code(2) // unknown commands and flags, invalid arguments and options
+    .piped_format(Format::Json); // when stdout isn't a terminal and no --format is given
+```
+
+A handler can also write its output and still exit non-zero, such as a transaction that landed but failed: `incur::ok(receipt).exit_code(4)`.
 
 ### Config file
 
