@@ -408,6 +408,14 @@ fn output_renderer_replaces_terminal_output() {
         "items[2]: 1,2\ntotal: 2\n"
     );
     assert_eq!(all.lock().unwrap().len(), count);
+
+    // A root command has an empty path.
+    let root = Cli::new("solo")
+        .update(false)
+        .sync(false)
+        .root(Command::new().run(|_: Context| json!(1)))
+        .output_renderer(|success| format!("[{}]", success.command));
+    assert_eq!(serve(&root, &[], true, &[]).stdout, "[]\n");
 }
 
 #[test]
