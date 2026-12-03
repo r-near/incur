@@ -130,6 +130,8 @@ impl Cli {
     /// let cli = Cli::new("tool").manifest_details(true);
     /// ```
     #[must_use]
+    // Not inlined across crates, which would drop the coverage counters of a one-line builder.
+    #[inline(never)]
     pub fn manifest_details(mut self, enabled: bool) -> Self {
         self.hooks.manifest_details = enabled;
         self

@@ -266,6 +266,9 @@ fn help_data_renders_the_plain_text() {
     };
     let help = Help::command("tool run", &opts);
     assert_eq!(help.render(), help::format_command("tool run", &opts));
+    let group = Help::group("tool", &opts);
+    assert_eq!(group.render(), help::format_root("tool", &opts));
+    assert_eq!(group.kind, Kind::Group);
     assert_eq!(
         help.usage[0],
         [
