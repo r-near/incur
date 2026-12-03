@@ -21,6 +21,7 @@ mod modern;
 pub mod openapi;
 pub mod parser;
 mod remote;
+mod reserved;
 pub mod schema;
 mod server;
 pub mod skill;
@@ -55,6 +56,7 @@ pub mod __private {
     //! Support code for the derive macros.
 
     pub use crate::derive::{Fields, Leaf, Meta, Node, Run, leaf};
+    pub use crate::reserved::{Names, check};
 
     use crate::schema::Type;
 
@@ -65,6 +67,35 @@ pub mod __private {
             crate::schema::Kind::Integer { .. } | crate::schema::Kind::Number { .. } => ty.coerce(),
             _ => ty,
         }
+    }
+
+    /// Returns the fields of a flattened type. `optional` makes each field optional without a
+    /// default, for an `Option` of the type, so it stays absent unless passed. `fallback` gives
+    /// required flags and lists the `false` and empty defaults of derived options.
+    pub fn flatten(schema: &Type, optional: bool, fallback: bool) -> Vec<crate::schema::Field> {
+        schema
+            .fields()
+            .iter()
+            .cloned()
+            .map(|field| {
+                field.map(|mut ty| {
+                    if optional {
+                        ty.default = None;
+                        return ty.optional();
+                    }
+                    if fallback && ty.default.is_none() && !ty.optional {
+                        match ty.kind {
+                            crate::schema::Kind::Boolean => return ty.default_value(false.into()),
+                            crate::schema::Kind::Array { .. } => {
+                                return ty.default_value(serde_json::Value::Array(Vec::new()));
+                            }
+                            _ => {}
+                        }
+                    }
+                    ty
+                })
+            })
+            .collect()
     }
 
     /// Applies a serialized default to a field schema. `null` defaults, such as `None`, are

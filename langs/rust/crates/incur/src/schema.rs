@@ -37,6 +37,10 @@ use crate::js;
 pub trait Schema {
     /// Returns the schema of this type.
     fn schema() -> Type;
+
+    /// The option names of a derived struct, for the compile-time checks of flattened types.
+    #[doc(hidden)]
+    const NAMES: &'static crate::reserved::Names = &crate::reserved::Names::EMPTY;
 }
 
 /// A schema node: a [`Kind`] with the metadata Zod attaches through `.describe()`, `.default()`,
