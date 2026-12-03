@@ -185,6 +185,8 @@ impl Mcp {
     /// let cli = Cli::new("tool").mcp(Mcp::new().serve_bare(true));
     /// ```
     #[must_use]
+    // Not inlined across crates, which would drop the coverage counters of a one-line builder.
+    #[inline(never)]
     pub fn serve_bare(mut self, enabled: bool) -> Self {
         self.serve_bare = enabled;
         self

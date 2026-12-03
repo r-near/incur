@@ -48,6 +48,8 @@ impl Cli {
     /// let cli = Cli::new("tool").errors_to_stderr(true);
     /// ```
     #[must_use]
+    // Not inlined across crates, which would drop the coverage counters of a one-line builder.
+    #[inline(never)]
     pub fn errors_to_stderr(mut self, enabled: bool) -> Self {
         self.machine.errors_to_stderr = enabled;
         self
@@ -67,6 +69,8 @@ impl Cli {
     /// let cli = Cli::new("tool").usage_exit_code(2);
     /// ```
     #[must_use]
+    // Not inlined across crates, which would drop the coverage counters of a one-line builder.
+    #[inline(never)]
     pub fn usage_exit_code(mut self, code: i32) -> Self {
         self.machine.usage_exit_code = Some(code);
         self
@@ -87,6 +91,8 @@ impl Cli {
     /// let cli = Cli::new("tool").piped_format(Format::Json);
     /// ```
     #[must_use]
+    // Not inlined across crates, which would drop the coverage counters of a one-line builder.
+    #[inline(never)]
     pub fn piped_format(mut self, format: Format) -> Self {
         self.machine.piped_format = Some(format);
         self
