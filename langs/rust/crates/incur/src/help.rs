@@ -94,11 +94,40 @@ pub struct Options<'a> {
 
 /// What a [`Help`] describes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum Kind {
     /// A command group: its title, usage, subcommands, and global options.
     Group,
     /// A command: every section.
     Command,
+    /// A fetch command: a URL path argument and curl-style request options.
+    Fetch,
+}
+
+/// The terminal output is written to, for renderers that style or wrap it.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct Terminal {
+    /// Whether color is allowed: `false` when `NO_COLOR` is set to a non-empty value or `TERM`
+    /// is `dumb`.
+    pub color: bool,
+    /// The width in columns from `COLUMNS`, when the environment exports it. Shells often keep
+    /// it unexported, so a renderer that wraps should ask the terminal when this is `None`.
+    pub width: Option<usize>,
+}
+
+impl Terminal {
+    /// Reads the terminal from an environment lookup.
+    pub(crate) fn from_env(env: &dyn Fn(&str) -> Option<String>) -> Self {
+        let no_color = env("NO_COLOR").is_some_and(|value| !value.is_empty());
+        let dumb = env("TERM").is_some_and(|term| term == "dumb");
+        Self {
+            color: !no_color && !dumb,
+            width: env("COLUMNS")
+                .and_then(|columns| columns.trim().parse().ok())
+                .filter(|width| *width > 0),
+        }
+    }
 }
 
 /// One part of a usage line. Parts are separated by single spaces.
@@ -308,6 +337,9 @@ pub struct Help {
     /// Validation problems, when the help follows a command that failed to validate: `Some`,
     /// possibly empty, after a validation error, and `None` otherwise.
     pub problems: Option<Vec<Problem>>,
+    /// The terminal the help is rendered for. incur fills it in before calling a
+    /// [`Cli::help_renderer`](crate::Cli::help_renderer); the constructors leave the default.
+    pub terminal: Terminal,
     /// Usage lines.
     pub usage: Vec<Vec<Token>>,
     /// The version, shown in the title.
@@ -377,6 +409,57 @@ impl Help {
         help
     }
 
+    /// Builds the help of a fetch command, which turns a URL path and curl-style options into a
+    /// request.
+    pub fn fetch(name: &str, description: Option<&str>) -> Self {
+        let options = Options {
+            description,
+            ..Options::default()
+        };
+        let mut help = Self::new(Kind::Fetch, name, &options);
+        help.usage = vec![vec![
+            Token::Program(name.to_owned()),
+            Token::Arg {
+                name: "path".into(),
+                required: true,
+            },
+            Token::Options,
+        ]];
+        help.args = vec![Arg {
+            description: Some("Path segments are joined into the request URL path.".into()),
+            name: "path".into(),
+            required: true,
+            value: "string".into(),
+        }];
+        let flag = |names: &[&str], value: Option<&str>, description: &str| Flag {
+            default: None,
+            deprecated: false,
+            description: description.into(),
+            names: names.iter().map(|name| (*name).to_owned()).collect(),
+            value: value.map(str::to_owned),
+        };
+        help.options = vec![
+            flag(
+                &["--method", "-X"],
+                Some("METHOD"),
+                "HTTP method (default: GET, POST if body present)",
+            ),
+            flag(
+                &["--header", "-H"],
+                Some("Key: Val"),
+                "Set a request header (repeatable)",
+            ),
+            flag(
+                &["--data", "-d"],
+                Some("json"),
+                "Request body (implies POST)",
+            ),
+            flag(&["--body"], Some("json"), "Request body (implies POST)"),
+            flag(&["--<key>"], Some("value"), "Query string parameter"),
+        ];
+        help
+    }
+
     /// Starts help with the title and aliases.
     fn new(kind: Kind, name: &str, options: &Options<'_>) -> Self {
         Self {
@@ -397,6 +480,7 @@ impl Help {
             name: name.to_owned(),
             options: Vec::new(),
             problems: None,
+            terminal: Terminal::default(),
             usage: Vec::new(),
             version: options.version.map(str::to_owned),
         }
@@ -434,6 +518,9 @@ impl Help {
 
     /// Renders the help as incur's plain text.
     pub fn render(&self) -> String {
+        if self.kind == Kind::Fetch {
+            return crate::fetch::help(&self.name, self.description.as_deref());
+        }
         let mut lines = Vec::new();
         if let Some(problems) = &self.problems {
             lines.extend(problems.iter().map(Problem::text));

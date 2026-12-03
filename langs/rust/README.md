@@ -422,9 +422,9 @@ See [serve CLIs as APIs](https://github.com/wevm/incur#serve-clis-as-apis).
 
 Human TTY runs check for a newer version in the background and suggest `my-cli --update`, which updates the package with npm, pnpm, or Bun. `.update(Update::new().check(..).install(..))` customizes both, and `.update(false)` disables them. See [update notices](https://github.com/wevm/incur#update-notices).
 
-### Styled help, prompts, and manifest details
+### Styled help and errors, prompts, and manifest details
 
-Three opt-in hooks for the CLI process; MCP and HTTP never call them.
+Four opt-in hooks for the CLI process; MCP and HTTP never call them.
 
 ```rust
 use incur::Cli;
@@ -433,6 +433,8 @@ use serde_json::{Map, Value};
 let cli = Cli::new("my-cli")
     // Terminal help, as data: sections, usage tokens, flags, and validation problems
     .help_renderer(|help| help.render())
+    // Terminal errors, as data: the error, suggested commands, and whether color is allowed
+    .error_renderer(|failure| format!("{}: {}", failure.error.code, failure.error.message))
     // Required arguments and options the invocation left out, before incur reports them
     .prompt_missing(|missing| {
         missing.tty.then(|| {
@@ -448,7 +450,7 @@ let cli = Cli::new("my-cli")
     .manifest_details(true);
 ```
 
-[`incur::help::Help`](https://docs.rs/incur/latest/incur/help/struct.Help.html) holds every section incur prints, already resolved, and `Help::render` returns the default text. [`examples/styled.rs`](https://github.com/wevm/incur/blob/main/langs/rust/crates/incur/examples/styled.rs) renders it in color with uppercase section titles, in the style of Go's fang:
+[`incur::help::Help`](https://docs.rs/incur/latest/incur/help/struct.Help.html) holds every section incur prints, already resolved, and `Help::render` returns the default text. Renderers run only when stdout is a terminal and no `--format` is passed; `help.terminal` and `failure.terminal` say whether `NO_COLOR` or `TERM=dumb` rule out color, and give the `COLUMNS` width when the shell exports it. [`examples/styled.rs`](https://github.com/wevm/incur/blob/main/langs/rust/crates/incur/examples/styled.rs) renders it in color with uppercase section titles, in the style of Go's fang:
 
 ```sh
 cargo run -p incur --example styled -- deploy --help

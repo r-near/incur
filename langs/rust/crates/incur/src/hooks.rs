@@ -1,5 +1,5 @@
-//! Opt-in hooks for the CLI process: a renderer for terminal help, a prompt for missing
-//! arguments and options, and extra details in the JSON manifest.
+//! Opt-in hooks for the CLI process: renderers for terminal help and errors, a prompt for
+//! missing arguments and options, and extra details in the JSON manifest.
 //!
 //! Every hook is off by default, so output matches the TypeScript reference. They apply to the
 //! command line only: MCP tool calls and HTTP requests never render help or prompt.
@@ -11,11 +11,15 @@ use serde_json::{Map, Value};
 
 use crate::cli::{self, Cli, Entry};
 use crate::command::Command;
-use crate::help::{Help, Source};
+use crate::errors::{Error, FormattedCtaBlock};
+use crate::help::{Help, Source, Terminal};
 use crate::schema::Type;
 
 /// Renders terminal help.
 type Renderer = Arc<dyn Fn(&Help) -> String + Send + Sync>;
+
+/// Renders a terminal error.
+type ErrorRenderer = Arc<dyn Fn(&Failure) -> String + Send + Sync>;
 
 /// Asks for missing input.
 type Prompter = Arc<dyn Fn(&Missing) -> Option<Map<String, Value>> + Send + Sync>;
@@ -23,12 +27,48 @@ type Prompter = Arc<dyn Fn(&Missing) -> Option<Map<String, Value>> + Send + Sync
 /// The hooks of a [`Cli`].
 #[derive(Clone, Default)]
 pub(crate) struct Hooks {
+    /// Renders errors on a terminal.
+    pub(crate) error: Option<ErrorRenderer>,
     /// Renders help on a terminal.
     pub(crate) help: Option<Renderer>,
     /// Adds command details, the CLI's identity, and group descriptions to the JSON manifest.
     pub(crate) manifest_details: bool,
     /// Asks for missing required arguments and options.
     pub(crate) prompt: Option<Prompter>,
+}
+
+/// An error to show a person, passed to [`Cli::error_renderer`].
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Failure {
+    /// The error: its code, message, hint, and field errors.
+    pub error: Error,
+    /// The CLI's name, which suggested commands start with.
+    pub program: String,
+    /// Commands to run next, such as the closest command name and `--help`.
+    pub suggestions: Option<Suggestions>,
+    /// The terminal the error is rendered for.
+    pub terminal: Terminal,
+}
+
+/// Commands to run next, shown after an error or a result.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Suggestions {
+    /// The full command lines, each with what it does.
+    pub commands: Vec<Suggestion>,
+    /// The label, such as `Suggested commands:`.
+    pub label: String,
+}
+
+/// A command to run next.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Suggestion {
+    /// The full command line.
+    pub command: String,
+    /// What it does.
+    pub description: Option<String>,
 }
 
 /// Required input a command invocation left out, passed to
@@ -65,10 +105,11 @@ impl Cli {
     ///
     /// incur calls it when it prints help for a human (stdout is a terminal and no `--format` or
     /// `--json` is passed): root and group help, command help, and the usage shown after a
-    /// validation error, whose [`Help::problems`] list what failed. Help for fetch commands and
-    /// for the built-in `completions`, `mcp`, and `skills` commands stays plain text, and output
-    /// for agents, `--llms`, and `--schema` do not change. [`Help::render`] returns the default
-    /// text, so a renderer can fall back to it.
+    /// validation error, whose [`Help::problems`] list what failed. That includes help for the
+    /// built-in `completions`, `mcp`, and `skills` commands and for fetch commands, whose
+    /// [`Help::kind`] is [`Kind::Fetch`](crate::help::Kind::Fetch). Output for agents, `--llms`,
+    /// and `--schema` do not change. [`Help::render`] returns the default text, so a renderer
+    /// can fall back to it, and [`Help::terminal`] says whether color is allowed.
     ///
     /// ```
     /// use incur::Cli;
@@ -81,6 +122,30 @@ impl Cli {
         F: Fn(&Help) -> String + Send + Sync + 'static,
     {
         self.hooks.help = Some(Arc::new(render));
+        self
+    }
+
+    /// Renders errors on a terminal with `render`, in place of incur's `Error (CODE): message`
+    /// text and the suggested commands after it.
+    ///
+    /// incur calls it for errors it prints for a human: unknown commands, failed commands, and
+    /// errors in streams. A validation error prints help instead, through
+    /// [`Cli::help_renderer`]. Errors for agents and in `--format` output keep their shape, and
+    /// an I/O error before the CLI runs stays plain.
+    ///
+    /// ```
+    /// use incur::Cli;
+    ///
+    /// let cli = Cli::new("tool").error_renderer(|failure| {
+    ///     format!("{}: {}", failure.error.code, failure.error.message)
+    /// });
+    /// ```
+    #[must_use]
+    pub fn error_renderer<F>(mut self, render: F) -> Self
+    where
+        F: Fn(&Failure) -> String + Send + Sync + 'static,
+    {
+        self.hooks.error = Some(Arc::new(render));
         self
     }
 
@@ -198,5 +263,20 @@ fn collect_groups(
             groups.insert(path.join(" "), description.clone().into());
         }
         collect_groups(groups, &group.commands, &path);
+    }
+}
+
+/// Returns the public form of a suggestions block.
+pub(crate) fn suggestions(block: &FormattedCtaBlock) -> Suggestions {
+    Suggestions {
+        commands: block
+            .commands
+            .iter()
+            .map(|cta| Suggestion {
+                command: cta.command.clone(),
+                description: cta.description.clone(),
+            })
+            .collect(),
+        label: block.description.clone(),
     }
 }
