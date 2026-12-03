@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 use crate::cli::{Cli, Io};
 use crate::command::{Command, Context, HandlerOutput, Invocation, Outcome, ok};
 use crate::errors::Error;
-use crate::schema::{Field, Type};
+use crate::schema::{Field, Schema, Type};
 
 /// A command-line interface declared as a type with `#[derive(Parser)]`.
 ///
@@ -261,6 +261,47 @@ impl Fields {
     /// Returns an error when the value does not deserialize into `T`.
     pub fn option<T: DeserializeOwned>(&mut self, name: &str) -> Result<T, Error> {
         take(&mut self.options, name)
+    }
+
+    /// Takes the options of a flattened type.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the options do not deserialize into `T`.
+    pub fn flatten<T: Schema + DeserializeOwned>(&mut self) -> Result<T, Error> {
+        Ok(serde_json::from_value(Value::Object(self.group::<T>()))?)
+    }
+
+    /// Takes the options of an optional flattened type: `None` when the invocation passes none
+    /// of them, and otherwise the type with the defaults of the options it leaves out.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the options do not deserialize into `T`.
+    pub fn flatten_option<T: Schema + DeserializeOwned>(&mut self) -> Result<Option<T>, Error> {
+        let mut group = self.group::<T>();
+        if group.is_empty() {
+            return Ok(None);
+        }
+        for field in crate::__private::flatten(&T::schema(), false, true) {
+            if let Some(default) = field.ty.default {
+                group.entry(field.name).or_insert(default);
+            }
+        }
+        Ok(Some(serde_json::from_value(Value::Object(group))?))
+    }
+
+    /// Removes the options a type declares.
+    fn group<T: Schema>(&mut self) -> Map<String, Value> {
+        T::schema()
+            .fields()
+            .iter()
+            .filter_map(|field| {
+                self.options
+                    .remove(&field.name)
+                    .map(|value| (field.name.clone(), value))
+            })
+            .collect()
     }
 }
 

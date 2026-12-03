@@ -1,0 +1,11 @@
+error: `flatten` takes no other attribute; set them on the flattened type's fields
+  --> tests/ui/flatten_rejected.rs:14:5
+   |
+14 |     #[incur(flatten, arg)]
+   |     ^
+
+error: `flatten` takes no other attribute; set them on the flattened type's fields
+  --> tests/ui/flatten_rejected.rs:20:5
+   |
+20 |     #[incur(flatten, name = "who")]
+   |     ^

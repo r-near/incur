@@ -16,12 +16,6 @@ union Bits {
     int: u32,
 }
 
-#[derive(Deserialize, Schema)]
-struct Flatten {
-    #[serde(flatten)]
-    inner: u8,
-}
-
 #[derive(Schema)]
 struct Unknown {
     #[incur(short)]

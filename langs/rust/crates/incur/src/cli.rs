@@ -369,6 +369,12 @@ impl Cli {
     #[must_use]
     pub fn command(mut self, name: impl Into<String>, command: Command) -> Self {
         let name = name.into();
+        crate::reserved::check_command(
+            &name,
+            command.options.as_ref(),
+            self.update.enabled,
+            self.config.as_ref().and_then(|c| c.flag.as_deref()),
+        );
         for alias in &command.aliases {
             self.commands
                 .insert(alias.clone(), Entry::Alias(command.clone()));
@@ -413,26 +419,10 @@ impl Cli {
     #[must_use]
     pub fn globals<T: Schema>(mut self) -> Self {
         let schema = T::schema();
-        let mut builtins = vec![
-            "fullOutput",
-            "format",
-            "json",
-            "llms",
-            "llmsFull",
-            "mcp",
-            "help",
-            "incurBinaryApply",
-            "incurUpdateCheck",
-            "version",
-            "schema",
-            "filterOutput",
-            "tokenLimit",
-            "tokenOffset",
-            "tokenCount",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
+        let mut builtins = crate::reserved::BUILTIN
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
         if self.update.enabled {
             builtins.push("update".into());
         }
@@ -457,7 +447,7 @@ impl Cli {
                 field.name
             );
             assert!(
-                field.alias != Some('h'),
+                field.alias != Some(crate::reserved::SHORT),
                 "Global alias '-h' for '{}' conflicts with a built-in short flag. Choose a different alias.",
                 field.name
             );
@@ -578,6 +568,12 @@ impl Cli {
     /// Sets the root command, which runs when no subcommand matches.
     #[must_use]
     pub fn root(mut self, command: Command) -> Self {
+        crate::reserved::check_command(
+            &self.name,
+            command.options.as_ref(),
+            self.update.enabled,
+            self.config.as_ref().and_then(|c| c.flag.as_deref()),
+        );
         self.root = Some(command);
         self
     }

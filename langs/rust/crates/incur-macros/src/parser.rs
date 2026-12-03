@@ -8,7 +8,7 @@ use syn::{
     meta::ParseNestedMeta, spanned::Spanned,
 };
 
-use crate::{FieldAttrs, RenameRule, doc, field_schema, unraw};
+use crate::{FieldAttrs, RenameRule, doc, field_schema, flattened, unraw};
 
 /// Attributes that describe a command, which a command group does not take.
 const COMMAND_ONLY: [&str; 7] = [
@@ -250,7 +250,9 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let mut group_middleware = Vec::new();
     let node = match &input.data {
         Data::Struct(data) => {
-            let (inputs, build) = fields(&data.fields, &quote!(Self))?;
+            let (inputs, build, check) =
+                fields(&data.fields, &quote!(Self), &format!("`{ident}`"))?;
+            checks.push(check);
             // The root command takes its description from the CLI, and aliases name the CLI.
             let own = CommandAttrs {
                 aliases: Vec::new(),
@@ -294,7 +296,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
             group_middleware.clone_from(&attrs.middleware);
             let mut variants = Vec::new();
             for variant in &data.variants {
-                variants.push(register(variant, &mut checks)?);
+                variants.push(register(variant, ident, &mut checks)?);
             }
             quote! {
                 fn attach(
@@ -369,7 +371,11 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
 
 /// Expands the registration of one enum variant on `cli`. A tuple variant with command
 /// attributes adds to `checks` an assertion that its type is a command, not a group.
-fn register(variant: &syn::Variant, checks: &mut Vec<TokenStream2>) -> syn::Result<TokenStream2> {
+fn register(
+    variant: &syn::Variant,
+    parent: &syn::Ident,
+    checks: &mut Vec<TokenStream2>,
+) -> syn::Result<TokenStream2> {
     let attrs = CommandAttrs::parse(&variant.attrs, false)?;
     let ident = &variant.ident;
     let name = attrs
@@ -400,7 +406,9 @@ fn register(variant: &syn::Variant, checks: &mut Vec<TokenStream2>) -> syn::Resu
             })
         });
     }
-    let (inputs, build) = fields(&variant.fields, &quote!(Self::#ident))?;
+    let label = format!("`{parent}::{ident}`");
+    let (inputs, build, check) = fields(&variant.fields, &quote!(Self::#ident), &label)?;
+    checks.push(check);
     Ok(quote! {{
         let meta = #meta;
         cli.command(
@@ -410,9 +418,14 @@ fn register(variant: &syn::Variant, checks: &mut Vec<TokenStream2>) -> syn::Resu
     }})
 }
 
-/// Expands the input schemas of named or unit fields, as `[args, options, env]`, and the
-/// expression that builds `path` from `incur::__private::Fields`.
-fn fields(fields: &Fields, path: &TokenStream2) -> syn::Result<(TokenStream2, TokenStream2)> {
+/// Expands the input schemas of named or unit fields, as `[args, options, env]`, the
+/// expression that builds `path` from `incur::__private::Fields`, and the compile-time check of
+/// the option names, which `label` declares.
+fn fields(
+    fields: &Fields,
+    path: &TokenStream2,
+    label: &str,
+) -> syn::Result<(TokenStream2, TokenStream2, TokenStream2)> {
     let named = match fields {
         Fields::Named(named) => named.named.iter().collect::<Vec<_>>(),
         Fields::Unit => Vec::new(),
@@ -424,12 +437,47 @@ fn fields(fields: &Fields, path: &TokenStream2) -> syn::Result<(TokenStream2, To
         }
     };
     let (mut args, mut options, mut env, mut init) = (vec![], vec![], vec![], vec![]);
+    let (mut names, mut aliases, mut groups) = (vec![], vec![], vec![]);
     for field in named {
         let attrs = FieldAttrs::parse(&field.attrs, true)?;
         // Named fields always have an identifier.
         let ident = field.ident.clone();
         if attrs.skip {
             init.push(quote!(#ident: ::core::default::Default::default()));
+            continue;
+        }
+        if attrs.flatten {
+            if attrs.arg
+                || attrs.env
+                || attrs.rename.is_some()
+                || attrs.alias.is_some()
+                || attrs.default.is_some()
+                || attrs.coerce.is_some()
+                || attrs.count
+                || attrs.deprecated
+                || attrs.description.is_some()
+                || attrs.min.is_some()
+                || attrs.max.is_some()
+            {
+                return Err(syn::Error::new(
+                    field.span(),
+                    "`flatten` takes no other attribute; set them on the flattened type's fields",
+                ));
+            }
+            let (inner, optional) = flattened(&field.ty);
+            options.push(quote! {
+                options.extend(::incur::__private::flatten(
+                    &<#inner as ::incur::Schema>::schema(),
+                    #optional,
+                    true,
+                ))
+            });
+            init.push(if optional {
+                quote!(#ident: fields.flatten_option::<#inner>()?)
+            } else {
+                quote!(#ident: fields.flatten::<#inner>()?)
+            });
+            groups.push(quote!(<#inner as ::incur::Schema>::NAMES));
             continue;
         }
         if attrs.arg && attrs.env {
@@ -463,14 +511,32 @@ fn fields(fields: &Fields, path: &TokenStream2) -> syn::Result<(TokenStream2, To
             _ => None,
         };
         let coerce = attrs.coerce;
+        let option = take.to_string() == "option";
+        if option {
+            names.push(name.clone());
+            aliases.extend(attrs.alias);
+        }
         let schema = field_schema(&name, field, attrs, fallback);
         // The command line passes positional numbers as strings.
         list.push(if take.to_string() == "arg" && coerce.is_none() {
             quote!(#schema.map(::incur::__private::positional))
+        } else if option {
+            quote!(options.push(#schema))
         } else {
             schema
         });
     }
+    let check = quote! {
+        const _: () = {
+            const NAMES: ::incur::__private::Names = ::incur::__private::Names {
+                label: #label,
+                fields: &[#(#names),*],
+                aliases: &[#(#aliases),*],
+                flattened: &[#(#groups),*],
+            };
+            ::incur::__private::check(&NAMES);
+        };
+    };
     let build = if let Fields::Named(_) = fields {
         quote!(::core::result::Result::Ok(#path { #(#init),* }))
     } else {
@@ -482,10 +548,15 @@ fn fields(fields: &Fields, path: &TokenStream2) -> syn::Result<(TokenStream2, To
     Ok((
         quote!([
             ::std::vec![#(#args),*],
-            ::std::vec![#(#options),*],
+            {
+                let mut options = ::std::vec::Vec::new();
+                #(#options;)*
+                options
+            },
             ::std::vec![#(#env),*]
         ]),
         build,
+        check,
     ))
 }
 
