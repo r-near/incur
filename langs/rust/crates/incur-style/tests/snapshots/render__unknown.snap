@@ -1,0 +1,12 @@
+---
+source: crates/incur-style/tests/render.rs
+expression: "plain(&cli, &[\"nope\"])"
+---
+
+   ERROR 
+
+  'nope' is not a command for 'ship'.
+
+  Suggested command:
+
+    ship --help   # see all available commands

@@ -1,0 +1,15 @@
+---
+source: crates/incur-style/tests/render.rs
+expression: "plain(&cli, &[\"rollback\"])"
+---
+
+   ERROR  NO_PREVIOUS_BUILD
+
+  There is no earlier build.
+
+  Deploy twice first.
+
+  Suggested commands:
+
+    ship deploy staging
+    ship builds

@@ -1,0 +1,59 @@
+---
+source: crates/incur-style/tests/render.rs
+expression: "plain(&cli, &[\"deploy\"])"
+---
+
+   ERROR 
+
+    missing <target>
+
+  Deploy a build
+
+  USAGE
+
+    SHIP_TOKEN=... ship deploy <target> --canary <canary> | tee log
+
+  EXAMPLES
+
+    # Deploy to prod
+    ship deploy prod --replicas 3 --note "first try"
+    
+    ship deploy
+
+  ARGUMENTS
+
+    target string   Where to deploy
+    build string    A build to deploy instead of the latest (optional)
+    note string     (optional)
+
+  FLAGS
+
+    --replicas number   How many replicas to run once the new build
+                        passes every one of its health checks (2)
+    -c --canary         Roll out gradually
+    --slow              (deprecated) Use --canary instead
+    --region string     A region code such as us-east-1, eu-west-2, or
+                        one of the other regions we deploy to
+                        (us-east-1)
+
+  GLOBAL FLAGS
+
+    --filter-output keys               Filter output by key paths (e.g.
+                                       foo,bar.baz,a[0,3])
+    --format toon|json|yaml|md|jsonl   Output format
+    --full-output                      Show full output envelope
+    --help                             Show help
+    --json                             Shorthand for --format json
+    --llms --llms-full                 Print LLM-readable manifest
+    --schema                           Show JSON Schema for command
+    --token-count                      Print token count of output
+                                       (instead of output)
+    --token-limit n                    Limit output to n tokens
+    --token-offset n                   Skip first n tokens of output
+
+  ENVIRONMENT
+
+    SHIP_TOKEN   Deploy token
+
+  Deploys to prod need a passing build on main, and someone on call who
+  can roll back.

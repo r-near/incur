@@ -1,0 +1,23 @@
+---
+source: crates/incur-style/tests/render.rs
+expression: "plain(&cli, &[\"api\", \"--help\"])"
+---
+
+  The API
+
+  USAGE
+
+    ship api <path> [--flags]
+
+  ARGUMENTS
+
+    path string   Path segments are joined into the request URL path.
+
+  FLAGS
+
+    -X --method METHOD     HTTP method (default: GET, POST if body
+                           present)
+    -H --header Key: Val   Set a request header (repeatable)
+    -d --data json         Request body (implies POST)
+    --body json            Request body (implies POST)
+    --<key> value          Query string parameter

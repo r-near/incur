@@ -1,0 +1,29 @@
+[package]
+name = "incur-style"
+description = "Styled terminal help and errors for incur CLIs: themes, colors, and wrapped layouts."
+categories = ["command-line-interface"]
+edition.workspace = true
+keywords = ["cli", "color", "help", "incur", "terminal"]
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[lib]
+# Coverage is integration-only: tests live in `tests/`.
+test = false
+
+[dependencies]
+incur = { path = "../incur", version = "=0.11.0", default-features = false }
+# Asks the terminal for its width when the shell keeps `COLUMNS` unexported.
+terminal_size = "0.4"
+
+[dev-dependencies]
+futures = { workspace = true }
+incur = { path = "../incur" }
+insta = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

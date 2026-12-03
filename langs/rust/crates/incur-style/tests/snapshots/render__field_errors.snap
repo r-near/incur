@@ -1,0 +1,10 @@
+---
+source: crates/incur-style/tests/render.rs
+expression: "plain(&cli, &[\"check\"])"
+---
+
+   ERROR 
+
+  The config is invalid.
+    replicas: must be positive
+    the input is empty

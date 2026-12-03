@@ -1,0 +1,41 @@
+---
+source: crates/incur-style/tests/render.rs
+expression: "plain(&cli, &[\"--help\"])"
+---
+
+  Ship builds to your servers v2.0.0
+
+  USAGE
+
+    ship <command>
+
+  aliases: sh
+
+  COMMANDS
+
+    api           The API
+    builds        Builds
+    check
+    deploy        Deploy a build
+    pr            Pull requests
+    rollback
+    completions   Generate shell completion script
+    mcp           Register as MCP server (add, doctor)
+
+  GLOBAL FLAGS
+
+    --profile string                   Profile to use
+    --filter-output keys               Filter output by key paths (e.g.
+                                       foo,bar.baz,a[0,3])
+    --format toon|json|yaml|md|jsonl   Output format
+    --full-output                      Show full output envelope
+    --help                             Show help
+    --json                             Shorthand for --format json
+    --llms --llms-full                 Print LLM-readable manifest
+    --mcp                              Start as MCP stdio server
+    --schema                           Show JSON Schema for command
+    --token-count                      Print token count of output
+                                       (instead of output)
+    --token-limit n                    Limit output to n tokens
+    --token-offset n                   Skip first n tokens of output
+    --version                          Show version

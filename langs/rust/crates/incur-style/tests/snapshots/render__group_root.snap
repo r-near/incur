@@ -1,0 +1,30 @@
+---
+source: crates/incur-style/tests/render.rs
+expression: "plain(&cli, &[\"builds\", \"--help\"])"
+---
+
+  List builds
+
+  USAGE
+
+    ship builds | <command>
+
+  COMMANDS
+
+    prune
+
+  GLOBAL FLAGS
+
+    --profile string                   Profile to use
+    --filter-output keys               Filter output by key paths (e.g.
+                                       foo,bar.baz,a[0,3])
+    --format toon|json|yaml|md|jsonl   Output format
+    --full-output                      Show full output envelope
+    --help                             Show help
+    --json                             Shorthand for --format json
+    --llms --llms-full                 Print LLM-readable manifest
+    --schema                           Show JSON Schema for command
+    --token-count                      Print token count of output
+                                       (instead of output)
+    --token-limit n                    Limit output to n tokens
+    --token-offset n                   Skip first n tokens of output
