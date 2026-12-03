@@ -1318,9 +1318,8 @@ fn help_entries(commands: &IndexMap<String, Entry>) -> Vec<HelpEntry> {
     out
 }
 
-/// Returns the command hint, with the destructive notice when the command is destructive or its
-/// MCP annotations say so.
-fn hint_with_destructive(command: &Command) -> Option<String> {
+/// Returns whether a command is destructive or its MCP annotations say so.
+pub(crate) fn destructive(command: &Command) -> bool {
     let annotated = command.mcp.as_ref().is_some_and(|tool| {
         tool.enabled
             && tool
@@ -1329,7 +1328,13 @@ fn hint_with_destructive(command: &Command) -> Option<String> {
                 .and_then(|a| a.get("destructiveHint"))
                 == Some(&Value::Bool(true))
     });
-    if !command.destructive && !annotated {
+    command.destructive || annotated
+}
+
+/// Returns the command hint, with the destructive notice when the command is destructive or its
+/// MCP annotations say so.
+fn hint_with_destructive(command: &Command) -> Option<String> {
+    if !destructive(command) {
         return command.hint.clone();
     }
     Some(match command.hint.as_deref().filter(|h| !h.is_empty()) {
@@ -1424,7 +1429,7 @@ pub(crate) fn skill_commands(
 }
 
 /// Builds a JSON manifest entry for a command.
-fn manifest_entry(path: &str, command: &Command, full: bool) -> Value {
+fn manifest_entry(path: &str, command: &Command, full: bool, details: bool) -> Value {
     let mut out = Map::new();
     out.insert("name".into(), path.into());
     if let Some(description) = command.description.as_ref().filter(|d| !d.is_empty()) {
@@ -1461,6 +1466,9 @@ fn manifest_entry(path: &str, command: &Command, full: bool) -> Value {
             .collect();
         out.insert("examples".into(), examples);
     }
+    if details {
+        crate::hooks::command_details(&mut out, command);
+    }
     Value::Object(out)
 }
 
@@ -1469,6 +1477,7 @@ fn manifest_commands(
     commands: &IndexMap<String, Entry>,
     prefix: &[String],
     full: bool,
+    details: bool,
 ) -> Vec<Value> {
     let mut out = Vec::new();
     for (name, entry) in commands {
@@ -1477,7 +1486,7 @@ fn manifest_commands(
         let joined = path.join(" ");
         match entry {
             Entry::Alias(_) => {}
-            Entry::Command(command) => out.push(manifest_entry(&joined, command, full)),
+            Entry::Command(command) => out.push(manifest_entry(&joined, command, full, details)),
             Entry::Fetch(gateway) => {
                 let mut entry = Map::new();
                 entry.insert("name".into(), joined.into());
@@ -1488,9 +1497,9 @@ fn manifest_commands(
             }
             Entry::Group(group) => {
                 if let Some(root) = &group.root {
-                    out.push(manifest_entry(&joined, root, full));
+                    out.push(manifest_entry(&joined, root, full, details));
                 }
-                out.extend(manifest_commands(&group.commands, &path, full));
+                out.extend(manifest_commands(&group.commands, &path, full, details));
             }
         }
     }
@@ -2310,9 +2319,10 @@ impl Run<'_, '_> {
             return;
         }
         let full = flags.llms_full;
-        let mut entries = manifest_commands(commands, &prefix, full);
+        let details = full && cli.hooks.manifest_details;
+        let mut entries = manifest_commands(commands, &prefix, full, details);
         if let Some(root) = root.filter(|_| !prefix.is_empty()) {
-            entries.push(manifest_entry(&prefix.join(" "), root, full));
+            entries.push(manifest_entry(&prefix.join(" "), root, full, details));
         }
         entries.sort_by(|a, b| {
             js::locale_compare(
@@ -2322,7 +2332,13 @@ impl Run<'_, '_> {
         });
         let mut manifest = Map::new();
         manifest.insert("version".into(), "incur.v1".into());
+        if cli.hooks.manifest_details {
+            crate::hooks::identity(&mut manifest, cli);
+        }
         manifest.insert("commands".into(), entries.into());
+        if cli.hooks.manifest_details {
+            crate::hooks::groups(&mut manifest, commands, &prefix, description);
+        }
         if let Some(globals) = &cli.globals {
             manifest.insert("globals".into(), schema::json_schema(globals));
         }

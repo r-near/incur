@@ -6,9 +6,11 @@
 
 use std::sync::Arc;
 
+use indexmap::IndexMap;
 use serde_json::{Map, Value};
 
-use crate::cli::Cli;
+use crate::cli::{self, Cli, Entry};
+use crate::command::Command;
 use crate::help::{Help, Source};
 use crate::schema::Type;
 
@@ -23,6 +25,8 @@ type Prompter = Arc<dyn Fn(&Missing) -> Option<Map<String, Value>> + Send + Sync
 pub(crate) struct Hooks {
     /// Renders help on a terminal.
     pub(crate) help: Option<Renderer>,
+    /// Adds command details, the CLI's identity, and group descriptions to the JSON manifest.
+    pub(crate) manifest_details: bool,
     /// Asks for missing required arguments and options.
     pub(crate) prompt: Option<Prompter>,
 }
@@ -111,5 +115,86 @@ impl Cli {
     {
         self.hooks.prompt = Some(Arc::new(prompt));
         self
+    }
+
+    /// Adds details to the JSON manifest (`--llms --format json` and `--llms-full --format
+    /// json`): a `cli` object with the CLI's name, description, and version, and a `groups` map
+    /// from each command group's path to its description. `--llms-full` also gives each command
+    /// its `aliases`, its `hint`, and `destructive: true` when it is destructive.
+    ///
+    /// The Markdown manifest does not change.
+    ///
+    /// ```
+    /// use incur::Cli;
+    ///
+    /// let cli = Cli::new("tool").manifest_details(true);
+    /// ```
+    #[must_use]
+    pub fn manifest_details(mut self, enabled: bool) -> Self {
+        self.hooks.manifest_details = enabled;
+        self
+    }
+}
+
+/// Adds a command's aliases, hint, and destructive flag to its `--llms-full` manifest entry.
+pub(crate) fn command_details(out: &mut Map<String, Value>, command: &Command) {
+    if !command.aliases.is_empty() {
+        out.insert("aliases".into(), command.aliases.clone().into());
+    }
+    if cli::destructive(command) {
+        out.insert("destructive".into(), true.into());
+    }
+    if let Some(hint) = command.hint.as_ref().filter(|h| !h.is_empty()) {
+        out.insert("hint".into(), hint.clone().into());
+    }
+}
+
+/// Adds the CLI's name, description, and version to a JSON manifest.
+pub(crate) fn identity(manifest: &mut Map<String, Value>, cli: &Cli) {
+    let mut identity = Map::new();
+    identity.insert("name".into(), cli.name.clone().into());
+    if let Some(description) = cli.description.as_ref().filter(|d| !d.is_empty()) {
+        identity.insert("description".into(), description.clone().into());
+    }
+    if let Some(version) = &cli.version {
+        identity.insert("version".into(), version.clone().into());
+    }
+    manifest.insert("cli".into(), identity.into());
+}
+
+/// Adds a map from each described command group's path to its description to a JSON manifest,
+/// including the group the manifest is scoped to.
+pub(crate) fn groups(
+    manifest: &mut Map<String, Value>,
+    commands: &IndexMap<String, Entry>,
+    prefix: &[String],
+    description: Option<&str>,
+) {
+    let mut groups = Map::new();
+    if let Some(description) = description.filter(|d| !d.is_empty() && !prefix.is_empty()) {
+        groups.insert(prefix.join(" "), description.into());
+    }
+    collect_groups(&mut groups, commands, prefix);
+    if !groups.is_empty() {
+        manifest.insert("groups".into(), groups.into());
+    }
+}
+
+/// Collects group descriptions, depth first.
+fn collect_groups(
+    groups: &mut Map<String, Value>,
+    commands: &IndexMap<String, Entry>,
+    prefix: &[String],
+) {
+    for (name, entry) in commands {
+        let Entry::Group(group) = entry else {
+            continue;
+        };
+        let mut path = prefix.to_vec();
+        path.push(name.clone());
+        if let Some(description) = group.description.as_ref().filter(|d| !d.is_empty()) {
+            groups.insert(path.join(" "), description.clone().into());
+        }
+        collect_groups(groups, &group.commands, &path);
     }
 }
