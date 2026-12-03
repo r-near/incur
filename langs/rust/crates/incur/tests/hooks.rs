@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use futures::stream;
 use incur::help::{self, Help, Kind, Source, Token};
-use incur::{Cli, Command, Context, Error, Io, Mcp, Missing, Schema};
+use incur::{Answer, Cli, Command, Context, Error, Io, Mcp, Missing, Schema};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -553,4 +553,75 @@ fn validation_usage_without_field_errors_keeps_its_preamble() {
     );
     tty(&styled, &["check"]);
     assert_eq!(seen.lock().unwrap()[0].problems, Some(Vec::new()));
+}
+
+#[test]
+fn prompt_missing_can_cancel() {
+    let ran = Arc::new(Mutex::new(false));
+    let flag = ran.clone();
+    let cli = base()
+        .middleware(move |c, next| {
+            *flag.lock().unwrap() = true;
+            next.run(c)
+        })
+        .prompt_missing(|_| Answer::Cancel);
+    let canceled = run(&cli, &["deploy", "--json"]);
+    assert_eq!(canceled.exit, 130);
+    assert_eq!(
+        canceled.stdout,
+        "{\n  \"code\": \"CANCELED\",\n  \"message\": \"Canceled.\"\n}\n"
+    );
+    // Middleware and the handler do not run.
+    assert!(!*ran.lock().unwrap());
+    // The exit code is configurable and wins over the usage exit code, and the error renderer
+    // gets the cancel.
+    let cli = base()
+        .usage_exit_code(2)
+        .prompt_missing(|_| Answer::Cancel)
+        .cancel_exit_code(1)
+        .error_renderer(|failure| format!("{} in {:?}", failure.error.code, failure.command));
+    let canceled = tty(&cli, &["deploy"]);
+    assert_eq!(canceled.exit, 1);
+    assert_eq!(canceled.stdout, "CANCELED in Some(\"deploy\")\n");
+    // Skipping leaves the fields missing, as `None` does.
+    let skipped = run(
+        &base().prompt_missing(|_| Answer::Skip),
+        &["deploy", "--json"],
+    );
+    let plain = run(&base(), &["deploy", "--json"]);
+    assert_eq!((skipped.exit, skipped.stdout), (plain.exit, plain.stdout));
+    let mut values = Map::new();
+    values.insert("target".into(), "prod".into());
+    values.insert("replicas".into(), 2.into());
+    let answered = run(
+        &base().prompt_missing(move |_| values.clone()),
+        &["deploy", "--json"],
+    );
+    assert_eq!(answered.exit, 0, "{}", answered.stdout);
+}
+
+#[test]
+fn missing_fields_check_answers() {
+    let (cli, seen) = prompted(|_| None);
+    run(&cli, &["deploy"]);
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        seen[0].stdin_tty,
+        std::io::IsTerminal::is_terminal(&std::io::stdin())
+    );
+    let [target, replicas] = &seen[0].fields[..] else {
+        panic!("{:?}", seen[0].fields)
+    };
+    // Options are coerced as argv is.
+    assert_eq!(replicas.check(&json!("3")), Ok(json!(3)));
+    assert_eq!(replicas.check(&json!(4)), Ok(json!(4)));
+    assert_eq!(
+        replicas.check(&json!("abc")),
+        Err("Invalid input: expected number, received NaN".into())
+    );
+    assert_eq!(target.check(&json!("prod")), Ok(json!("prod")));
+    assert_eq!(
+        target.check(&json!(1)),
+        Err("Invalid input: expected string, received number".into())
+    );
 }
