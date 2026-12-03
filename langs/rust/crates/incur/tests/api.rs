@@ -146,7 +146,7 @@ fn formats_debug_and_display() {
     assert_snapshot!(lines.join("\n"), @r#"
     Vars { len: 1 }
     Command { description: Some("Described"), .. }
-    Data(Some(Object {"a": Number(1)})) Error(Error { code: "CODE", cta: None, exit_code: None, field_errors: None, hint: None, message: "failed", retryable: None }) Stream
+    Data(Some(Object {"a": Number(1)})) Error(Error { code: "CODE", cta: None, details: None, exit_code: None, field_errors: None, hint: None, message: "failed", retryable: None }) Stream
     failed
     yaml
     fish
@@ -2191,7 +2191,7 @@ fn describes_builders_and_bodies() {
     Body(Stream)
     Fetch(Handler) Fetch("http://h.test/a") Fetch("nope")
     Openapi { mode: Operation, versions: All, .. }
-    Mcp { agents: [], cache: None, command: None, discovery: Progressive, enabled: true, exclude: [], include: [], instructions: None, name: None, serve_bare: false, stateless: true, title: None }
+    Mcp { agents: [], cache: None, command: None, command_hints: false, discovery: Progressive, enabled: true, exclude: [], include: [], instructions: None, name: None, serve_bare: false, stateless: true, title: None }
     Tool { annotations: None, app: None, description: None, enabled: true, headers: [], icons: None, instructions: None, name: None, title: None }
     SkillSync { body: None, command: None, cwd: None, depth: None, enabled: true, include: [], suggestions: [] }
     "#);

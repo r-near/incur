@@ -454,12 +454,37 @@ fn manifest_details_add_identity_groups_and_command_details() {
             "version": "incur.v1",
             "cli": { "name": "tool", "description": "Ship things", "version": "1.2.3" },
             "commands": [
-                { "name": "deploy", "description": "Deploy a build" },
+                {
+                    "name": "deploy",
+                    "description": "Deploy a build",
+                    "schema": {
+                        "args": {
+                            "type": "object",
+                            "properties": {
+                                "target": { "type": "string", "description": "Where to deploy" },
+                            },
+                            "required": ["target"],
+                            "additionalProperties": false,
+                        },
+                        "options": {
+                            "type": "object",
+                            "properties": {
+                                "replicas": { "type": "number", "description": "How many replicas" },
+                                "region": { "description": "Region to deploy to", "type": "string" },
+                            },
+                            "required": ["replicas"],
+                            "additionalProperties": false,
+                        },
+                    },
+                },
                 { "name": "pr merge", "description": "Merge a pull request" },
             ],
             "groups": { "pr": "Pull requests" },
         })
     );
+    // The index has argument and option schemas only, without examples or details.
+    let deploy = &index["commands"][0];
+    assert!(deploy["schema"].get("env").is_none());
 
     let full = manifest(&cli, &["--llms-full", "--format", "json"]);
     let merge = &full["commands"][1];
@@ -512,7 +537,7 @@ fn validation_usage_without_field_errors_keeps_its_preamble() {
         "check",
         Command::new().run(|_: Context| -> Result<Value, Error> {
             let mut error = Error::new("VALIDATION_ERROR", "Bad input");
-            error.field_errors = Some(Vec::new());
+            error.field_errors = Some(Box::new([]));
             Err(error)
         }),
     );

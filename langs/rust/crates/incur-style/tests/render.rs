@@ -149,7 +149,7 @@ fn tool() -> Cli {
             "check",
             Command::new().run(|_: Context| {
                 incur::stream(stream::iter(vec![Err::<Value, _>(Error {
-                    field_errors: Some(vec![
+                    field_errors: Some(Box::new([
                         FieldError {
                             message: "must be positive".into(),
                             path: "replicas".into(),
@@ -159,7 +159,7 @@ fn tool() -> Cli {
                             message: "the input is empty".into(),
                             ..FieldError::default()
                         },
-                    ]),
+                    ])),
                     ..Error::new("UNKNOWN", "The config is invalid.")
                 })]))
             }),
