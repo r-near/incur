@@ -315,11 +315,11 @@ let cli = Whoami::cli()
     .handle(|Whoami, c| c.var::<User>().map(|u| u.0.clone()));
 ```
 
-An `async move` middleware can fail before the command runs or run code after `next.run(c).await`. `#[incur(middleware = audit)]` attaches a middleware function to one command, or to every command of an enum; `#[incur(example = "...")]` and `#[incur(usage(...))]` document a command. See [middleware](https://github.com/wevm/incur#middleware).
+An `async move` middleware can fail before the command runs or run code after `next.run(c).await`. Middleware runs once a command resolves, before its input is validated, so it also runs when validation then fails; it doesn't run for `--help` or an unknown command. `#[incur(middleware = audit)]` attaches a middleware function to one command, or to every command of an enum; `#[incur(example = "...")]` and `#[incur(usage(...))]` document a command. See [middleware](https://github.com/wevm/incur#middleware).
 
 ### Shared option groups
 
-`#[incur(flatten)]` adds a struct's fields as options of every command that holds it. They show up in help, `--schema`, the manifests, MCP input schemas, config defaults, and completions as if they were written inline, and commands without the group don't show them. `Option<T>` is `None` unless the invocation passes one of the group's options; `#[serde(flatten)]` nests groups.
+`#[incur(flatten)]` adds a struct's fields as options of every command that holds it. They show up in help, `--schema`, the manifests, MCP input schemas, config defaults, and completions as if they were written inline, and commands without the group don't show them. Fields are named in camelCase like inline options, so `dry_run` is `--dry-run` with or without `rename_all`. `Option<T>` is `None` unless the invocation passes one of the group's options, `Box<T>` flattens like `T`, and `#[serde(flatten)]` nests groups.
 
 ```rust
 use incur::{Parser, Schema};
@@ -348,6 +348,8 @@ enum Wallet {
 ```
 
 Options can't take the name of a built-in flag, such as `--format` or `--json`, or of another option, since incur would read the flag first. A derived command fails to compile, naming the option and both sides; other commands panic when they're registered.
+
+A group's options follow the command words, as every command's options do. For an option that every command shares and that people type before the command, such as `--network`, use `.globals::<T>()` instead: global options parse anywhere on the line, show on every command's help under "Custom Global Options", and handlers read them with `c.globals::<T>()`. `--llms-full` lists them once at the root, under `globals`, and every MCP tool's input schema includes them. Flatten what only some commands take, so the rest don't show it.
 
 ### Global options
 
@@ -424,7 +426,7 @@ Human TTY runs check for a newer version in the background and suggest `my-cli -
 
 ### Styled help and errors, prompts, and manifest details
 
-Four opt-in hooks for the CLI process; MCP and HTTP never call them.
+Five opt-in hooks for the CLI process; MCP and HTTP never call them.
 
 ```rust
 use incur::Cli;
@@ -433,8 +435,10 @@ use serde_json::{Map, Value};
 let cli = Cli::new("my-cli")
     // Terminal help, as data: sections, usage tokens, flags, and validation problems
     .help_renderer(|help| help.render())
-    // Terminal errors, as data: the error, suggested commands, and whether color is allowed
+    // Terminal errors, as data: the error, the command, suggested commands, and the terminal
     .error_renderer(|failure| format!("{}: {}", failure.error.code, failure.error.message))
+    // Terminal output, as data, in place of TOON: once per result and once per stream chunk
+    .output_renderer(|success| success.data.to_string())
     // Required arguments and options the invocation left out, before incur reports them
     .prompt_missing(|missing| {
         missing.tty.then(|| {
@@ -450,7 +454,7 @@ let cli = Cli::new("my-cli")
     .manifest_details(true);
 ```
 
-[`incur::help::Help`](https://docs.rs/incur/latest/incur/help/struct.Help.html) holds every section incur prints, already resolved, and `Help::render` returns the default text. Renderers run only when stdout is a terminal and no `--format` is passed; `help.terminal` and `failure.terminal` say whether `NO_COLOR` or `TERM=dumb` rule out color, and give the `COLUMNS` width when the shell exports it. The [`incur-style`](crates/incur-style) crate is a pair of these renderers in the style of Charm's fang for Go: uppercase section titles, an accented program name, usage and examples in a shaded block, wrapped columns, and an `ERROR` badge, with themes and `NO_COLOR` support.
+[`incur::help::Help`](https://docs.rs/incur/latest/incur/help/struct.Help.html) holds every section incur prints, already resolved, and `Help::render` returns the default text. `help.name` is the full command line, such as `my-cli pr list`, while each entry in `help.commands` is named without its group's path and carries its kind, arguments, options, and examples; flags and arguments carry their schema in `ty`. After a validation error, the renderer gets the command's help with `help.problems` set, and its text goes where errors go (stdout, or stderr with `errors_to_stderr`). `help.builtin` marks help for `completions`, `mcp`, and `skills`. A hook may call back into incur, such as running `--llms` on the CLI. Renderers run only when stdout is a terminal and no `--format` is passed; `help.terminal` and `failure.terminal` say whether `NO_COLOR` or `TERM=dumb` rule out color, and give the `COLUMNS` width when the shell exports it. The [`incur-style`](crates/incur-style) crate is a pair of these renderers in the style of Charm's fang for Go: uppercase section titles, an accented program name, usage and examples in a shaded block, wrapped columns, and an `ERROR` badge, with themes and `NO_COLOR` support.
 
 ```rust,ignore
 use incur::Cli;
