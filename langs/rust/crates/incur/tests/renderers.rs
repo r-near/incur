@@ -1,11 +1,15 @@
-//! The error renderer, the terminal handed to renderers, and fetch help as data. Each hook is
-//! off by default, so the plain output is checked alongside it.
+//! The output and error renderers, the terminal handed to renderers, and help as data. Each
+//! hook is off by default, so the plain output is checked alongside it.
 
 use std::sync::{Arc, Mutex};
 
 use futures::stream;
 use incur::help::{Help, Kind, Terminal};
-use incur::{Cli, Command, Context, CtaBlock, Error, Failure, Fetch, FetchCommand, Io};
+use incur::schema::Kind as SchemaKind;
+use incur::{
+    Cli, Command, Context, CtaBlock, Error, Failure, Fetch, FetchCommand, Io, Schema, Success,
+};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// The exit code and both output streams of one invocation.
@@ -303,4 +307,214 @@ fn hooks_and_handlers_can_call_back_into_incur() {
     );
     let relayed = serve(&cli, &["relay", "--json"], false, &[]);
     assert!(relayed.stdout.contains("pong"), "{}", relayed.stdout);
+}
+
+#[derive(Deserialize, Schema)]
+#[expect(dead_code, reason = "Only the schema matters.")]
+struct ListArgs {
+    /// Who owns the items
+    owner: String,
+}
+
+#[derive(Deserialize, Schema)]
+#[expect(dead_code, reason = "Only the schema matters.")]
+struct ListOptions {
+    /// How to sort
+    sort: Option<Order>,
+    /// How many to show
+    limit: Option<u32>,
+}
+
+#[derive(Deserialize, Schema)]
+#[serde(rename_all = "lowercase")]
+enum Order {
+    Name,
+    Date,
+}
+
+/// The base CLI with a listing command, a group, and a failing root command in the group.
+fn richer() -> Cli {
+    let pr = Cli::new("pr")
+        .description("Pull requests")
+        .root(Command::new().run(|_: Context| -> Result<Value, Error> {
+            Err(Error::new("NO_REPO", "Not in a repository"))
+        }))
+        .command("merge", Command::new().run(|_: Context| json!({})));
+    base()
+        .command(
+            "list",
+            Command::new()
+                .description("List items")
+                .example("alice --sort name", Some("Alice's items by name"))
+                .run(|_: Context<ListArgs, ListOptions>| json!({ "items": [1, 2], "total": 2 })),
+        )
+        .group(pr)
+}
+
+#[test]
+fn output_renderer_replaces_terminal_output() {
+    let seen = Arc::new(Mutex::new(Vec::<Success>::new()));
+    let sink = seen.clone();
+    let all = seen.clone();
+    let cli = richer().output_renderer(move |success| {
+        sink.lock().unwrap().push(success.clone());
+        format!("styled {}", success.data)
+    });
+    let ran = serve(&cli, &["list", "alice"], true, &[("COLUMNS", "90")]);
+    assert_eq!(ran.stdout, "styled {\"items\":[1,2],\"total\":2}\n");
+    let filtered = serve(
+        &cli,
+        &["list", "alice", "--filter-output", "total"],
+        true,
+        &[],
+    );
+    assert_eq!(filtered.stdout, "styled 2\n");
+    let limited = serve(&cli, &["list", "alice", "--token-limit", "1"], true, &[]);
+    assert!(
+        limited
+            .stdout
+            .starts_with("styled\n[truncated: showing tokens 0"),
+        "{}",
+        limited.stdout
+    );
+    let streamed = serve(&cli, &["flow"], true, &[]);
+    assert!(
+        streamed.stdout.starts_with("styled 1\n"),
+        "{}",
+        streamed.stdout
+    );
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0].command, "list");
+    assert!(!seen[0].chunk);
+    assert_eq!(seen[0].terminal.width, Some(90));
+    assert!(seen.last().unwrap().chunk);
+    assert_eq!(seen.last().unwrap().command, "flow");
+    let count = seen.len();
+    drop(seen);
+
+    // Agents, explicit formats, and the plain CLI are unchanged.
+    let plain = richer();
+    for (argv, tty) in [
+        (&["list", "alice"][..], false),
+        (&["list", "alice", "--json"], true),
+    ] {
+        assert_eq!(
+            serve(&cli, argv, tty, &[]).stdout,
+            serve(&plain, argv, tty, &[]).stdout
+        );
+    }
+    assert_eq!(
+        serve(&plain, &["list", "alice"], true, &[]).stdout,
+        "items[2]: 1,2\ntotal: 2\n"
+    );
+    assert_eq!(all.lock().unwrap().len(), count);
+}
+
+#[test]
+fn failures_name_the_command() {
+    let (cli, seen) = captured(richer());
+    for argv in [
+        &["--token-limit", "x"][..],
+        &["nope"],
+        &["pr", "nope"],
+        &["mcp", "nope"],
+        &["completions", "tcsh"],
+        &["fail"],
+        &["flow"],
+        &["pr"],
+    ] {
+        serve(&cli, argv, true, &[]);
+    }
+    let commands = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|failure| failure.command.clone())
+        .collect::<Vec<_>>();
+    let expected = [
+        None,
+        None,
+        Some("pr"),
+        Some("mcp"),
+        Some("completions"),
+        Some("fail"),
+        Some("flow"),
+        Some("pr"),
+    ];
+    assert_eq!(commands, expected.map(|command| command.map(str::to_owned)));
+    // A failing root command has an empty path.
+    let (root, seen) = captured(Cli::new("solo").update(false).sync(false).root(
+        Command::new().run(|_: Context| -> Result<Value, Error> { Err(Error::new("NOPE", "No")) }),
+    ));
+    serve(&root, &[], true, &[]);
+    assert_eq!(seen.lock().unwrap()[0].command.as_deref(), Some(""));
+}
+
+/// Captures every help a renderer receives.
+fn helps(cli: Cli, argv: &[&[&str]]) -> Vec<Help> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    let cli = cli.help_renderer(move |help| {
+        sink.lock().unwrap().push(help.clone());
+        String::new()
+    });
+    for argv in argv {
+        serve(&cli, argv, true, &[]);
+    }
+    seen.lock().unwrap().clone()
+}
+
+#[test]
+fn help_marks_built_in_commands() {
+    let helps = helps(
+        richer(),
+        &[
+            &["--help"],
+            &["list", "--help"],
+            &["completions", "--help"],
+            &["mcp", "--help"],
+            &["mcp", "add", "--help"],
+        ],
+    );
+    let builtin = helps.iter().map(|help| help.builtin).collect::<Vec<_>>();
+    assert_eq!(builtin, [false, false, true, true, true]);
+}
+
+#[test]
+fn help_entries_and_flags_carry_details() {
+    let helps = helps(richer(), &[&["--help"], &["list", "--help"]]);
+    let root = &helps[0];
+    let entry = |name: &str| root.commands.iter().find(|e| e.name == name).unwrap();
+    let list = entry("list");
+    assert_eq!(list.kind, Kind::Command);
+    assert_eq!(list.args[0].name, "owner");
+    assert!(matches!(list.args[0].ty.kind, SchemaKind::String { .. }));
+    assert_eq!(list.options.len(), 2);
+    assert_eq!(list.examples[0].command, "alice --sort name");
+    assert_eq!(entry("pr").kind, Kind::Group);
+    assert!(entry("pr").options.is_empty());
+    assert_eq!(entry("api").kind, Kind::Fetch);
+    let kinds = root
+        .integrations
+        .iter()
+        .map(|e| (e.name.as_str(), e.kind))
+        .collect::<Vec<_>>();
+    assert!(kinds.contains(&("completions", Kind::Command)), "{kinds:?}");
+    assert!(kinds.contains(&("mcp", Kind::Group)), "{kinds:?}");
+
+    let command = &helps[1];
+    let sort = command
+        .options
+        .iter()
+        .find(|f| f.names[0] == "--sort")
+        .unwrap();
+    assert!(
+        matches!(&sort.ty.as_ref().unwrap().kind, SchemaKind::Enum(values) if values == &["name", "date"]),
+        "{sort:?}"
+    );
+    assert!(command.global_flags.iter().all(|flag| flag.ty.is_none()));
+    assert_eq!(
+        command.args[0].ty.description.as_deref(),
+        Some("Who owns the items")
+    );
 }
