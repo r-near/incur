@@ -6,17 +6,54 @@
 
 use std::sync::Arc;
 
+use serde_json::{Map, Value};
+
 use crate::cli::Cli;
-use crate::help::Help;
+use crate::help::{Help, Source};
+use crate::schema::Type;
 
 /// Renders terminal help.
 type Renderer = Arc<dyn Fn(&Help) -> String + Send + Sync>;
+
+/// Asks for missing input.
+type Prompter = Arc<dyn Fn(&Missing) -> Option<Map<String, Value>> + Send + Sync>;
 
 /// The hooks of a [`Cli`].
 #[derive(Clone, Default)]
 pub(crate) struct Hooks {
     /// Renders help on a terminal.
     pub(crate) help: Option<Renderer>,
+    /// Asks for missing required arguments and options.
+    pub(crate) prompt: Option<Prompter>,
+}
+
+/// Required input a command invocation left out, passed to
+/// [`Cli::prompt_missing`].
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Missing {
+    /// The command path, such as `pr create`.
+    pub command: String,
+    /// The missing fields: arguments first, in order, then options.
+    pub fields: Vec<MissingField>,
+    /// Whether stdout is a terminal.
+    pub tty: bool,
+}
+
+/// A required argument or option the invocation left out.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct MissingField {
+    /// The field as the command line spells it: `<name>` or `--name`.
+    pub label: String,
+    /// The schema field name, which keys the value returned for it.
+    pub name: String,
+    /// Whether the field is an argument or an option.
+    pub source: Source,
+    /// The field's type, with its description, enum values, and constraints.
+    pub ty: Type,
+    /// The type label help shows, such as `string`, `number`, or `a|b` for an enum.
+    pub value: String,
 }
 
 impl Cli {
@@ -40,6 +77,39 @@ impl Cli {
         F: Fn(&Help) -> String + Send + Sync + 'static,
     {
         self.hooks.help = Some(Arc::new(render));
+        self
+    }
+
+    /// Asks for required arguments and options an invocation leaves out, before incur reports
+    /// them as missing.
+    ///
+    /// incur calls `prompt` once per invocation with every missing field. It returns values keyed
+    /// by field name, or `None` to decline. incur adds the values to the input and validates it
+    /// as usual, so invalid or still-missing values fail as if they had been passed. A string
+    /// value for a number or boolean option is coerced as argv is; an array field takes an
+    /// array. It runs before middleware. Only the command line calls it, never MCP or HTTP;
+    /// check [`Missing::tty`] before reading from a terminal.
+    ///
+    /// ```
+    /// use incur::Cli;
+    /// use serde_json::{Map, Value};
+    ///
+    /// let cli = Cli::new("tool").prompt_missing(|prompt| {
+    ///     prompt.tty.then(|| {
+    ///         prompt
+    ///             .fields
+    ///             .iter()
+    ///             .map(|field| (field.name.clone(), Value::from("value")))
+    ///             .collect::<Map<_, _>>()
+    ///     })
+    /// });
+    /// ```
+    #[must_use]
+    pub fn prompt_missing<F>(mut self, prompt: F) -> Self
+    where
+        F: Fn(&Missing) -> Option<Map<String, Value>> + Send + Sync + 'static,
+    {
+        self.hooks.prompt = Some(Arc::new(prompt));
         self
     }
 }

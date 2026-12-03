@@ -4,6 +4,8 @@ use indexmap::IndexMap;
 use serde_json::{Map, Value};
 
 use crate::errors::Error;
+use crate::help::Source;
+use crate::hooks::MissingField;
 use crate::js;
 use crate::schema::{self, Kind, Type};
 
@@ -155,6 +157,21 @@ pub fn parse(
     options: Option<&Type>,
     defaults: Option<&Map<String, Value>>,
 ) -> Result<Parsed, Error> {
+    parse_filled(argv, args, options, defaults, None)
+}
+
+/// Asks for missing required input: returns values keyed by field name, or `None`.
+pub(crate) type Fill<'a> = &'a mut dyn FnMut(Vec<MissingField>) -> Option<Map<String, Value>>;
+
+/// Parses like [`parse`], first passing the required arguments and options the input leaves out
+/// to `fill` and adding the values it returns.
+pub(crate) fn parse_filled(
+    argv: &[String],
+    args: Option<&Type>,
+    options: Option<&Type>,
+    defaults: Option<&Map<String, Value>>,
+    fill: Option<Fill<'_>>,
+) -> Result<Parsed, Error> {
     let names = Names::new(options);
     let mut positionals = Vec::new();
     let mut raw = Map::new();
@@ -295,21 +312,77 @@ pub fn parse(
     if let Some(extra) = positionals.get(fields.len()).filter(|_| !variadic) {
         return Err(parse_error(format!("Unexpected argument: {extra}")));
     }
+    // Defaults are normalized up front for `fill`, but their errors still follow argument errors.
+    let mut merged = normalize_defaults(defaults, &names).map(|mut merged| {
+        for (name, value) in raw {
+            let ty = names.ty(&name);
+            merged.insert(name, coerce(value, ty));
+        }
+        merged
+    });
+    if let Some(fill) = fill {
+        let mut missing = absent(args, &raw_args, Source::Argument);
+        if let Ok(merged) = &merged {
+            missing.extend(absent(options, merged, Source::Flag));
+        }
+        if !missing.is_empty()
+            && let Some(values) = fill(missing.clone())
+        {
+            for field in missing {
+                let Some(value) = values.get(&field.name).cloned() else {
+                    continue;
+                };
+                match (field.source, &mut merged) {
+                    (Source::Flag, Ok(merged)) => {
+                        merged.insert(field.name, coerce(value, Some(&field.ty)));
+                    }
+                    _ => {
+                        raw_args.insert(field.name, value);
+                    }
+                }
+            }
+        }
+    }
     let args = match args {
         Some(schema) => validate(schema, &raw_args)?,
         None => Value::Object(Map::new()),
     };
-
-    let mut merged = normalize_defaults(defaults, &names)?;
-    for (name, value) in raw {
-        let ty = names.ty(&name);
-        merged.insert(name, coerce(value, ty));
-    }
+    let merged = merged?;
     let options = match options {
         Some(schema) => validate(schema, &merged)?,
         None => Value::Object(Map::new()),
     };
     Ok(Parsed { args, options })
+}
+
+/// Returns the required fields of `schema` that `input` leaves out, in schema order.
+fn absent(schema: Option<&Type>, input: &Map<String, Value>, source: Source) -> Vec<MissingField> {
+    let Some(Err(error)) = schema.map(|schema| validate(schema, input)) else {
+        return Vec::new();
+    };
+    let missing = error
+        .field_errors
+        .iter()
+        .flatten()
+        .filter(|field| field.missing)
+        .map(|field| field.path.as_str())
+        .collect::<Vec<_>>();
+    schema
+        .map(Type::fields)
+        .unwrap_or_default()
+        .iter()
+        .filter(|field| missing.contains(&field.name.as_str()))
+        .map(|field| MissingField {
+            label: match source {
+                Source::Flag => format!("--{}", js::to_kebab(&field.name)),
+                _ => format!("<{}>", field.name),
+            },
+            name: field.name.clone(),
+            source,
+            ty: field.ty.clone(),
+            value: field.ty.type_name(),
+        })
+        .collect()
 }
 
 /// Parses a config section on its own: normalizes its keys as [`parse`] does and validates only

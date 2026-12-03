@@ -3568,11 +3568,26 @@ impl Run<'_, '_> {
         };
         // Parsing reads only argv, defaults, and the environment, so it runs up front; the
         // terminal step reports its result after middleware, as TypeScript does.
-        let parsed = parser::parse(
+        let prompt = cli.hooks.prompt.clone();
+        let tty = self.io.tty;
+        let mut fill = |fields| {
+            prompt.as_ref().and_then(|prompt| {
+                prompt(&crate::hooks::Missing {
+                    command: path.to_owned(),
+                    fields,
+                    tty,
+                })
+            })
+        };
+        let parsed = parser::parse_filled(
             &argv,
             command.args.as_ref(),
             command.options.as_ref(),
             defaults.as_ref(),
+            cli.hooks
+                .prompt
+                .is_some()
+                .then_some(&mut fill as parser::Fill<'_>),
         )
         .and_then(|parsed| {
             let env = match &command.env {
