@@ -88,6 +88,7 @@ help: the trait `Schema` is not implemented for `Group`
 54 | enum Group {
    | ^^^^^^^^^^
    = help: the following other types implement trait `Schema`:
+             Box<T>
              Option<T>
              Vec<T>
              bool
@@ -95,7 +96,6 @@ help: the trait `Schema` is not implemented for `Group`
              f64
              i16
              i32
-             i64
            and $N others
 
 error[E0277]: `Group` is a command group, so this attribute does not apply

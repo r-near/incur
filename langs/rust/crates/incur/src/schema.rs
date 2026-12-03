@@ -344,6 +344,14 @@ impl<T: Schema> Schema for Option<T> {
     }
 }
 
+impl<T: Schema> Schema for Box<T> {
+    fn schema() -> Type {
+        T::schema()
+    }
+
+    const NAMES: &'static crate::reserved::Names = T::NAMES;
+}
+
 impl<T: Schema> Schema for Vec<T> {
     fn schema() -> Type {
         Type::new(Kind::Array {
