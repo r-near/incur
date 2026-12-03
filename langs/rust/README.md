@@ -373,6 +373,40 @@ See [serve CLIs as APIs](https://github.com/wevm/incur#serve-clis-as-apis).
 
 Human TTY runs check for a newer version in the background and suggest `my-cli --update`, which updates the package with npm, pnpm, or Bun. `.update(Update::new().check(..).install(..))` customizes both, and `.update(false)` disables them. See [update notices](https://github.com/wevm/incur#update-notices).
 
+### Styled help, prompts, and manifest details
+
+Three opt-in hooks for the CLI process; MCP and HTTP never call them.
+
+```rust
+use incur::Cli;
+use serde_json::{Map, Value};
+
+let cli = Cli::new("my-cli")
+    // Terminal help, as data: sections, usage tokens, flags, and validation problems
+    .help_renderer(|help| help.render())
+    // Required arguments and options the invocation left out, before incur reports them
+    .prompt_missing(|missing| {
+        missing.tty.then(|| {
+            let mut values = Map::new();
+            for field in &missing.fields {
+                values.insert(field.name.clone(), Value::from("answer"));
+            }
+            values
+        })
+    })
+    // The CLI's identity, group descriptions, and per-command aliases, hints, and destructive
+    // flags in the JSON manifest (`--llms --format json`)
+    .manifest_details(true);
+```
+
+[`incur::help::Help`](https://docs.rs/incur/latest/incur/help/struct.Help.html) holds every section incur prints, already resolved, and `Help::render` returns the default text. [`examples/styled.rs`](https://github.com/wevm/incur/blob/main/langs/rust/crates/incur/examples/styled.rs) renders it in color with uppercase section titles, in the style of Go's fang:
+
+```sh
+cargo run -p incur --example styled -- deploy --help
+```
+
+Prompted values are validated like argv, so a wrong answer fails as if it had been passed.
+
 ### Filtering and token pagination
 
 ```sh
