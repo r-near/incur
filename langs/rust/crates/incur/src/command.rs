@@ -185,6 +185,8 @@ impl Outcome {
     /// let outcome = incur::ok(json!({ "status": "failed" })).exit_code(4);
     /// ```
     #[must_use]
+    // Not inlined across crates, which would drop its coverage counters.
+    #[inline(never)]
     pub fn exit_code(mut self, code: i32) -> Self {
         match &mut self.0 {
             Inner::Data { exit, .. } | Inner::Stream { exit, .. } => *exit = Some(code),
