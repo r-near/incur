@@ -16,6 +16,7 @@ pub mod formatter;
 pub mod help;
 mod js;
 pub mod json;
+mod machine;
 pub mod mcp;
 mod modern;
 pub mod openapi;

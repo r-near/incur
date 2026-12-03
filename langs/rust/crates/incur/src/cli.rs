@@ -253,6 +253,8 @@ pub struct Cli {
     pub(crate) description: Option<String>,
     /// CLI-level environment schema.
     pub(crate) env: Option<Type>,
+    /// Machine-output settings: error stream, usage exit code, and piped format.
+    pub(crate) machine: crate::machine::Machine,
     /// Default output format.
     pub(crate) format: Option<Format>,
     /// Global options schema.
@@ -314,6 +316,7 @@ impl Cli {
             config: None,
             description: None,
             env: None,
+            machine: crate::machine::Machine::default(),
             format: None,
             globals: None,
             mcp: Mcp::new(),
@@ -1616,13 +1619,43 @@ impl Run<'_, '_> {
         self.cli.config.as_ref().and_then(|c| c.flag.as_deref())
     }
 
-    /// Reports an error before a command resolves.
-    fn early_error(&mut self, error: &Error, human: bool, format: Format) {
-        self.exit = if human {
-            fail(self.io.stdout, error)
+    /// Returns the stream error output goes to: standard error with
+    /// [`Cli::errors_to_stderr`], otherwise standard output.
+    fn errors(&mut self) -> &mut (dyn Write + Send) {
+        if self.cli.machine.errors_to_stderr {
+            &mut *self.io.stderr
         } else {
-            self.writeln(&formatter::format(&error.to_value(), format));
+            &mut *self.io.stdout
+        }
+    }
+
+    /// Writes a line of error output.
+    fn error_line(&mut self, text: &str) {
+        write_line(self.errors(), text);
+    }
+
+    /// Writes a line of error output when `error` is set, and of standard output otherwise.
+    fn emit(&mut self, error: bool, text: &str) {
+        if error {
+            self.error_line(text);
+        } else {
+            self.writeln(text);
+        }
+    }
+
+    /// Reports an error before a command resolves. A usage error exits with the usage exit code.
+    fn early_error(&mut self, error: &Error, human: bool, format: Format, usage: bool) {
+        let code = if human {
+            fail(self.errors(), error)
+        } else {
+            let text = formatter::format(&error.to_value(), format);
+            self.error_line(&text);
             1
+        };
+        self.exit = if usage {
+            self.cli.machine.usage_code()
+        } else {
+            code
         };
     }
 
@@ -1660,10 +1693,21 @@ impl Run<'_, '_> {
         ) {
             Ok(flags) => flags,
             Err(error) => {
-                self.early_error(&error, tty, Format::Toon);
+                let format = cli.machine.piped_format.filter(|_| !tty);
+                self.early_error(&error, tty, format.unwrap_or(Format::Toon), true);
                 return;
             }
         };
+        let mut flags = flags;
+        // The piped format is a default, not an explicit format.
+        let piped = cli
+            .machine
+            .piped_format
+            .filter(|_| !tty && !flags.format_explicit);
+        if let Some(format) = piped {
+            flags.format = format;
+        }
+        let flags = flags;
         let human = tty && !flags.format_explicit;
 
         let filtered = match &cli.globals {
@@ -1678,7 +1722,7 @@ impl Run<'_, '_> {
             ) {
                 Ok((_, rest)) => rest,
                 Err(error) => {
-                    self.early_error(&error, human, flags.format);
+                    self.early_error(&error, human, flags.format, true);
                     return;
                 }
             },
@@ -1705,7 +1749,7 @@ impl Run<'_, '_> {
                 self.commands = Arc::new(tree);
             }
             Err(error) => {
-                self.early_error(&error, human, flags.format);
+                self.early_error(&error, human, flags.format, false);
                 return;
             }
         }
@@ -1784,8 +1828,8 @@ impl Run<'_, '_> {
                             "INVALID_SHELL",
                             format!("Unknown shell '{name}'. Supported: bash, fish, nushell, zsh"),
                         );
-                        self.writeln(&human_error(&error));
-                        self.exit = 1;
+                        self.error_line(&human_error(&error));
+                        self.exit = cli.machine.usage_code();
                     }
                 }
             }
@@ -1916,7 +1960,7 @@ impl Run<'_, '_> {
         let format = if flags.format_explicit {
             flags.format
         } else {
-            command_format.or(cli.format).unwrap_or_default()
+            command_format.or(piped).or(cli.format).unwrap_or_default()
         };
 
         // A token that is not a typo of a known command falls back to the root fetch handler or
@@ -2164,8 +2208,8 @@ impl Run<'_, '_> {
         let cli = self.cli;
         match resolved {
             Resolved::Fetch { .. } => {
-                self.writeln("--schema is not supported for fetch commands.");
-                self.exit = 1;
+                self.error_line("--schema is not supported for fetch commands.");
+                self.exit = cli.machine.usage_code();
             }
             Resolved::Help {
                 path,
@@ -2197,17 +2241,13 @@ impl Run<'_, '_> {
                 };
                 let suggestion = suggest(error, commands.keys().map(String::as_str))
                     .map_or_else(String::new, |s| format!(" Did you mean '{s}'?"));
-                self.writeln(&format!(
+                self.error_line(&format!(
                     "Error: '{error}' is not a command for '{parent}'.{suggestion}"
                 ));
-                self.exit = 1;
+                self.exit = cli.machine.usage_code();
             }
             Resolved::Command { command, .. } => {
-                let format = if flags.format_explicit {
-                    flags.format
-                } else {
-                    Format::Toon
-                };
+                let format = flags.format;
                 let mut out = Map::new();
                 for (key, ty) in [
                     ("args", &command.args),
@@ -2438,16 +2478,16 @@ impl Run<'_, '_> {
             };
             let error = Error::new("COMMAND_NOT_FOUND", message);
             if human {
-                self.writeln(&human_error(&error));
-                self.writeln(&cta.human());
+                self.error_line(&human_error(&error));
+                self.error_line(&cta.human());
             } else {
                 let mut value = Map::new();
                 value.insert("code".into(), error.code.into());
                 value.insert("message".into(), error.message.into());
                 value.insert("cta".into(), cta.to_value());
-                self.writeln(&formatter::format(&Value::Object(value), Format::Toon));
+                self.error_line(&formatter::format(&Value::Object(value), flags.format));
             }
-            self.exit = 1;
+            self.exit = self.cli.machine.usage_code();
             return;
         };
         if flags.help {
@@ -2512,13 +2552,9 @@ impl Run<'_, '_> {
         }
     }
 
-    /// The format built-in actions print data in: the explicit format, or TOON.
+    /// The format built-in actions print data in: the explicit format, the piped format, or TOON.
     fn action_format(flags: &Flags) -> Format {
-        if flags.format_explicit {
-            flags.format
-        } else {
-            Format::Toon
-        }
+        flags.format
     }
 
     /// Reports a failed built-in action and sets the exit code.
@@ -2526,7 +2562,7 @@ impl Run<'_, '_> {
         let mut value = Map::new();
         value.insert("code".into(), code.into());
         value.insert("message".into(), error.message.clone().into());
-        self.writeln(&formatter::format(
+        self.error_line(&formatter::format(
             &Value::Object(value),
             Self::action_format(flags),
         ));
@@ -2720,7 +2756,7 @@ impl Run<'_, '_> {
                 !v.trim_matches(js::is_whitespace).is_empty() && (*v == "-" || !v.starts_with('-'))
             }) else {
                 let error = Error::unknown(format!("Missing value for flag: {flag}"));
-                self.early_error(&error, human, Self::action_format(flags));
+                self.early_error(&error, human, Self::action_format(flags), true);
                 return;
             };
             if flag == "--agent" {
@@ -2862,7 +2898,7 @@ impl Run<'_, '_> {
         let server = match built {
             Ok(server) => server,
             Err(error) => {
-                self.early_error(&error, human, flags.format);
+                self.early_error(&error, human, flags.format, false);
                 return;
             }
         };
@@ -2973,7 +3009,7 @@ impl Run<'_, '_> {
             }
             Err(error) => {
                 let error = Error::new("UPDATE_FAILED", error.message);
-                self.early_error(&error, human, flags.format);
+                self.early_error(&error, human, flags.format, false);
             }
         }
     }
@@ -3196,15 +3232,15 @@ impl Run<'_, '_> {
         };
         let failure = Error::new("COMMAND_NOT_FOUND", message);
         if output.human && !output.flags.full_output {
-            self.writeln(&human_error(&failure));
+            self.error_line(&human_error(&failure));
             let merged = FormattedCtaBlock::merge(Some(cta), self.notice.clone());
             if let Some(merged) = merged {
-                self.writeln(&merged.human());
+                self.error_line(&merged.human());
             }
         } else {
             self.write_output(output, false, Some(failure.to_value()), error, Some(&cta));
         }
-        self.exit = 1;
+        self.exit = cli.machine.usage_code();
     }
 
     /// Truncates text to the requested token window.
@@ -3257,20 +3293,20 @@ impl Run<'_, '_> {
         };
         if flags.token_count {
             let text = fmt(body.as_ref());
-            self.writeln(&tokens::estimate(&text).to_string());
+            self.emit(!ok, &tokens::estimate(&text).to_string());
             return;
         }
         if output.human && !flags.full_output {
             if ok {
                 if let Some(data) = body.as_ref().filter(|d| !d.is_null() && output.render) {
                     let text = Self::truncate(flags, &formatter::format(data, format)).0;
-                    self.writeln(&text);
+                    self.emit(!ok, &text);
                 }
             } else if let Some(error) = &body {
-                self.writeln(&human_error(&error_from_value(error)));
+                self.emit(!ok, &human_error(&error_from_value(error)));
             }
             if let Some(cta) = cta {
-                self.writeln(&cta.human());
+                self.emit(!ok, &cta.human());
             }
             return;
         }
@@ -3293,7 +3329,7 @@ impl Run<'_, '_> {
                         meta.insert("nextOffset".into(), js::number(next));
                     }
                     envelope.insert("meta".into(), Value::Object(meta));
-                    self.writeln(&formatter::format(&Value::Object(envelope), format));
+                    self.emit(!ok, &formatter::format(&Value::Object(envelope), format));
                     return;
                 }
             }
@@ -3303,14 +3339,14 @@ impl Run<'_, '_> {
                 envelope.insert(key.into(), body);
             }
             envelope.insert("meta".into(), Value::Object(meta));
-            self.writeln(&formatter::format(&Value::Object(envelope), format));
+            self.emit(!ok, &formatter::format(&Value::Object(envelope), format));
             return;
         }
         let Some(cta) = cta else {
             let text = fmt(body.as_ref());
             if !text.is_empty() {
                 let text = Self::truncate(flags, &text).0;
-                self.writeln(&text);
+                self.emit(!ok, &text);
             }
             return;
         };
@@ -3329,7 +3365,7 @@ impl Run<'_, '_> {
             }
         };
         let text = Self::truncate(flags, &formatter::format(&payload, format)).0;
-        self.writeln(&text);
+        self.emit(!ok, &text);
     }
 
     /// Writes a failure and sets the exit code.
@@ -3497,7 +3533,7 @@ impl Run<'_, '_> {
                     rest
                 }
                 Err(error) => {
-                    self.early_error(&error, output.human, output.flags.format);
+                    self.early_error(&error, output.human, output.flags.format, true);
                     return;
                 }
             },
@@ -3526,6 +3562,7 @@ impl Run<'_, '_> {
         let env = match cli_env {
             Ok(env) => env,
             Err(error) => {
+                let error = cli.machine.usage(error);
                 self.report(Executed::Error(error), Some(command), path, output)
                     .await;
                 return;
@@ -3558,7 +3595,8 @@ impl Run<'_, '_> {
                 None => Value::Object(Map::new()),
             };
             Ok((parsed, env))
-        });
+        })
+        .map_err(|error| cli.machine.usage(error));
         let executed = execute::execute(
             chain,
             context,
@@ -3599,7 +3637,7 @@ impl Run<'_, '_> {
                     rest
                 }
                 Err(error) => {
-                    self.early_error(&error, output.human, output.flags.format);
+                    self.early_error(&error, output.human, output.flags.format, true);
                     return;
                 }
             },
@@ -3610,7 +3648,7 @@ impl Run<'_, '_> {
         let env = match execute::parse_env(cli.env.as_ref(), self.io.env) {
             Ok(env) => env,
             Err(error) => {
-                self.write_failure(output, &error, path);
+                self.write_failure(output, &cli.machine.usage(error), path);
                 return;
             }
         };
@@ -3741,8 +3779,8 @@ impl Run<'_, '_> {
                 ..help::Options::default()
             },
         ));
-        self.writeln(&lines.join("\n"));
-        self.exit = 1;
+        self.error_line(&lines.join("\n"));
+        self.exit = error.exit_code.unwrap_or(1);
     }
 
     /// Writes a streamed result.
@@ -3770,9 +3808,9 @@ impl Run<'_, '_> {
                 }
                 run.writeln(&js::stringify(&Value::Object(record)));
             } else if incremental {
-                run.writeln(&human_error(error));
+                run.error_line(&human_error(error));
                 if let Some(cta) = &cta {
-                    run.writeln(&cta.human());
+                    run.error_line(&cta.human());
                 }
             } else {
                 run.write_output(output, false, Some(error.to_value()), path, cta.as_ref());
