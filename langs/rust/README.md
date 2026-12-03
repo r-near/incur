@@ -450,10 +450,17 @@ let cli = Cli::new("my-cli")
     .manifest_details(true);
 ```
 
-[`incur::help::Help`](https://docs.rs/incur/latest/incur/help/struct.Help.html) holds every section incur prints, already resolved, and `Help::render` returns the default text. Renderers run only when stdout is a terminal and no `--format` is passed; `help.terminal` and `failure.terminal` say whether `NO_COLOR` or `TERM=dumb` rule out color, and give the `COLUMNS` width when the shell exports it. [`examples/styled.rs`](https://github.com/wevm/incur/blob/main/langs/rust/crates/incur/examples/styled.rs) renders it in color with uppercase section titles, in the style of Go's fang:
+[`incur::help::Help`](https://docs.rs/incur/latest/incur/help/struct.Help.html) holds every section incur prints, already resolved, and `Help::render` returns the default text. Renderers run only when stdout is a terminal and no `--format` is passed; `help.terminal` and `failure.terminal` say whether `NO_COLOR` or `TERM=dumb` rule out color, and give the `COLUMNS` width when the shell exports it. The [`incur-style`](crates/incur-style) crate is a pair of these renderers in the style of Charm's fang for Go: uppercase section titles, an accented program name, usage and examples in a shaded block, wrapped columns, and an `ERROR` badge, with themes and `NO_COLOR` support.
+
+```rust,ignore
+use incur::Cli;
+use incur_style::{Color, StyleExt, Theme};
+
+let cli = Cli::new("my-cli").styled(Theme::default().accent(Color::Fixed(39)));
+```
 
 ```sh
-cargo run -p incur --example styled -- deploy --help
+cargo run -p incur-style --example ship -- deploy --help
 ```
 
 Prompted values are validated like argv, so a wrong answer fails as if it had been passed.

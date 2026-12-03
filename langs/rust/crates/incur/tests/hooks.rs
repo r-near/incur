@@ -497,39 +497,6 @@ fn manifest_details_leave_markdown_alone() {
     }
 }
 
-#[path = "../examples/styled.rs"]
-#[expect(dead_code, reason = "The example's `main` is not called.")]
-mod styled;
-
-#[test]
-fn styled_example_renders_terminal_help() {
-    let cli = styled::cli();
-    let help = tty(&cli, &["deploy", "--help"]);
-    assert_eq!(help.exit, 0);
-    assert!(help.stdout.contains("USAGE"), "{}", help.stdout);
-    assert!(
-        help.stdout.contains("# Deploy to production"),
-        "{}",
-        help.stdout
-    );
-    let failed = tty(&cli, &["deploy"]);
-    assert_eq!(failed.exit, 1);
-    assert!(failed.stdout.contains(" ERROR "), "{}", failed.stdout);
-    assert!(
-        failed.stdout.contains("missing <target>"),
-        "{}",
-        failed.stdout
-    );
-    let agent = run(&cli, &["deploy", "--help"]);
-    assert!(
-        agent
-            .stdout
-            .starts_with("ship deploy \u{2014} Deploy a build"),
-        "{}",
-        agent.stdout
-    );
-}
-
 #[test]
 fn prompt_missing_skips_http() {
     let (cli, seen) = prompted(|_| None);
