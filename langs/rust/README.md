@@ -315,6 +315,38 @@ let cli = Whoami::cli()
 
 An `async move` middleware can fail before the command runs or run code after `next.run(c).await`. `#[incur(middleware = audit)]` attaches a middleware function to one command, or to every command of an enum; `#[incur(example = "...")]` and `#[incur(usage(...))]` document a command. See [middleware](https://github.com/wevm/incur#middleware).
 
+### Shared option groups
+
+`#[incur(flatten)]` adds a struct's fields as options of every command that holds it. They show up in help, `--schema`, the manifests, MCP input schemas, config defaults, and completions as if they were written inline, and commands without the group don't show them. `Option<T>` is `None` unless the invocation passes one of the group's options; `#[serde(flatten)]` nests groups.
+
+```rust
+use incur::{Parser, Schema};
+use serde::Deserialize;
+
+#[derive(Deserialize, Schema)]
+struct Signer {
+    /// Account that signs
+    account: Option<String>,
+    /// Skip the confirmation prompt
+    yes: bool,
+}
+
+#[derive(Parser)]
+enum Wallet {
+    /// Send tokens
+    Send {
+        #[incur(arg)]
+        to: String,
+        #[incur(flatten)]
+        signer: Signer,
+    },
+    /// Show the balance
+    Balance,
+}
+```
+
+Options can't take the name of a built-in flag, such as `--format` or `--json`, or of another option, since incur would read the flag first. A derived command fails to compile, naming the option and both sides; other commands panic when they're registered.
+
 ### Global options
 
 Every CLI gets `--filter-output`, `--format`, `--full-output`, `--help`, `--llms`, `--mcp`, `--json`, `--schema`, `--token-count`, `--token-limit`, `--token-offset`, `--update`, and `--version`. `.globals::<T>()` adds your own, read with `c.globals::<T>()`; `#[incur(env)]` fields read environment variables. See [global options](https://github.com/wevm/incur#global-options).
