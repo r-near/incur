@@ -263,3 +263,44 @@ fn fetch_help_is_data() {
         ["tool api", "<path>", "[options]"]
     );
 }
+
+/// Serves `argv` on another CLI and returns its standard output.
+fn nested(argv: &[&str]) -> String {
+    let inner = Cli::new("inner").update(false).sync(false).command(
+        "ping",
+        Command::new()
+            .description("Answer")
+            .run(|_: Context| json!({ "pong": true })),
+    );
+    let argv = argv.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    inner.serve_with(
+        &argv,
+        &mut Io {
+            env: &|_| None,
+            stderr: &mut stderr,
+            stdin: &mut stream::empty(),
+            stdout: &mut stdout,
+            tty: false,
+        },
+    );
+    String::from_utf8(stdout).unwrap()
+}
+
+#[test]
+fn hooks_and_handlers_can_call_back_into_incur() {
+    let cli = base()
+        .help_renderer(|_| nested(&["--llms", "--format", "json"]))
+        .command(
+            "relay",
+            Command::new().run(|_: Context| json!({ "inner": nested(&["ping", "--json"]) })),
+        );
+    let help = serve(&cli, &["--help"], true, &[]);
+    assert!(
+        help.stdout.contains("\"name\": \"ping\""),
+        "{}",
+        help.stdout
+    );
+    let relayed = serve(&cli, &["relay", "--json"], false, &[]);
+    assert!(relayed.stdout.contains("pong"), "{}", relayed.stdout);
+}

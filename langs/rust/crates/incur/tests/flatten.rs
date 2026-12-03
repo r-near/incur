@@ -537,3 +537,67 @@ fn the_compile_time_check_names_both_sides() {
     );
     assert_eq!(check(&LONG).unwrap(), "conflicting incur option names");
 }
+
+/// A group whose fields keep their Rust names, without `rename_all`.
+#[derive(Debug, Deserialize, Schema, Serialize)]
+struct Snake {
+    /// Print the transaction without sending it
+    dry_run: bool,
+    /// Gas limit
+    gas_limit: Option<u64>,
+}
+
+/// A command with the group, boxed, and the same fields inline.
+#[derive(Parser, Serialize)]
+enum Cased {
+    /// Flattened
+    Flat {
+        #[incur(flatten)]
+        snake: Box<Snake>,
+    },
+    /// Optional and boxed
+    Maybe {
+        #[incur(flatten)]
+        snake: Option<Box<Snake>>,
+    },
+    /// Inline
+    Inline {
+        /// Print the transaction without sending it
+        dry_run: bool,
+        /// Gas limit
+        gas_limit: Option<u64>,
+    },
+}
+
+#[test]
+fn flattened_fields_are_named_like_inline_fields() {
+    let cli = cli::<Cased>();
+    let flat = serve(&cli, &["flat", "--help"], &[], &[]);
+    let inline = serve(&cli, &["inline", "--help"], &[], &[]);
+    assert!(flat.contains("--dry-run"), "{flat}");
+    assert!(flat.contains("--gas-limit <number>"), "{flat}");
+    assert_eq!(
+        flat.lines().skip(4).collect::<Vec<_>>(),
+        inline.lines().skip(4).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        serve(
+            &cli,
+            &["flat", "--dry-run", "--gas-limit", "5", "--json"],
+            &[],
+            &[]
+        ),
+        "exit 0\n{\n  \"Flat\": {\n    \"snake\": {\n      \"dry_run\": true,\n      \"gas_limit\": 5\n    }\n  }\n}\n"
+    );
+    assert_eq!(
+        serve(&cli, &["maybe", "--gas-limit", "7", "--json"], &[], &[]),
+        "exit 0\n{\n  \"Maybe\": {\n    \"snake\": {\n      \"dry_run\": false,\n      \"gas_limit\": 7\n    }\n  }\n}\n"
+    );
+    assert_eq!(
+        serve(&cli, &["maybe", "--json"], &[], &[]),
+        "exit 0\n{\n  \"Maybe\": {\n    \"snake\": null\n  }\n}\n"
+    );
+    // The compile-time names are camelCase too, so they clash with inline fields as options do.
+    assert_eq!(Snake::NAMES.fields, ["dryRun", "gasLimit"]);
+    assert_eq!(<Box<Snake> as Schema>::NAMES.fields, ["dryRun", "gasLimit"]);
+}
