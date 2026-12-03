@@ -259,6 +259,8 @@ pub struct Cli {
     pub(crate) format: Option<Format>,
     /// Global options schema.
     pub(crate) globals: Option<Type>,
+    /// Opt-in hooks.
+    pub(crate) hooks: crate::hooks::Hooks,
     /// MCP server settings.
     pub(crate) mcp: Mcp,
     /// Middleware.
@@ -319,6 +321,7 @@ impl Cli {
             machine: crate::machine::Machine::default(),
             format: None,
             globals: None,
+            hooks: crate::hooks::Hooks::default(),
             mcp: Mcp::new(),
             middleware: Vec::new(),
             name: name.into(),
@@ -794,6 +797,7 @@ impl Cli {
             commands: Arc::new(self.commands.clone()),
             display_name,
             exit: 0,
+            human: false,
             io,
             notice: None,
             root: root.as_ref(),
@@ -1317,9 +1321,8 @@ fn help_entries(commands: &IndexMap<String, Entry>) -> Vec<HelpEntry> {
     out
 }
 
-/// Returns the command hint, with the destructive notice when the command is destructive or its
-/// MCP annotations say so.
-fn hint_with_destructive(command: &Command) -> Option<String> {
+/// Returns whether a command is destructive or its MCP annotations say so.
+pub(crate) fn destructive(command: &Command) -> bool {
     let annotated = command.mcp.as_ref().is_some_and(|tool| {
         tool.enabled
             && tool
@@ -1328,7 +1331,13 @@ fn hint_with_destructive(command: &Command) -> Option<String> {
                 .and_then(|a| a.get("destructiveHint"))
                 == Some(&Value::Bool(true))
     });
-    if !command.destructive && !annotated {
+    command.destructive || annotated
+}
+
+/// Returns the command hint, with the destructive notice when the command is destructive or its
+/// MCP annotations say so.
+fn hint_with_destructive(command: &Command) -> Option<String> {
+    if !destructive(command) {
         return command.hint.clone();
     }
     Some(match command.hint.as_deref().filter(|h| !h.is_empty()) {
@@ -1423,7 +1432,7 @@ pub(crate) fn skill_commands(
 }
 
 /// Builds a JSON manifest entry for a command.
-fn manifest_entry(path: &str, command: &Command, full: bool) -> Value {
+fn manifest_entry(path: &str, command: &Command, full: bool, details: bool) -> Value {
     let mut out = Map::new();
     out.insert("name".into(), path.into());
     if let Some(description) = command.description.as_ref().filter(|d| !d.is_empty()) {
@@ -1460,6 +1469,9 @@ fn manifest_entry(path: &str, command: &Command, full: bool) -> Value {
             .collect();
         out.insert("examples".into(), examples);
     }
+    if details {
+        crate::hooks::command_details(&mut out, command);
+    }
     Value::Object(out)
 }
 
@@ -1468,6 +1480,7 @@ fn manifest_commands(
     commands: &IndexMap<String, Entry>,
     prefix: &[String],
     full: bool,
+    details: bool,
 ) -> Vec<Value> {
     let mut out = Vec::new();
     for (name, entry) in commands {
@@ -1476,7 +1489,7 @@ fn manifest_commands(
         let joined = path.join(" ");
         match entry {
             Entry::Alias(_) => {}
-            Entry::Command(command) => out.push(manifest_entry(&joined, command, full)),
+            Entry::Command(command) => out.push(manifest_entry(&joined, command, full, details)),
             Entry::Fetch(gateway) => {
                 let mut entry = Map::new();
                 entry.insert("name".into(), joined.into());
@@ -1487,9 +1500,9 @@ fn manifest_commands(
             }
             Entry::Group(group) => {
                 if let Some(root) = &group.root {
-                    out.push(manifest_entry(&joined, root, full));
+                    out.push(manifest_entry(&joined, root, full, details));
                 }
-                out.extend(manifest_commands(&group.commands, &path, full));
+                out.extend(manifest_commands(&group.commands, &path, full, details));
             }
         }
     }
@@ -1554,6 +1567,8 @@ struct Run<'a, 'b> {
     display_name: String,
     /// The exit code.
     exit: i32,
+    /// Whether output is for a human: stdout is a terminal and no format is passed.
+    human: bool,
     /// Process I/O.
     io: &'a mut Io<'b>,
     /// Skills and update notices appended to suggestions.
@@ -1599,6 +1614,24 @@ impl Run<'_, '_> {
     /// Returns the elapsed time as `Nms`.
     fn duration(&self) -> String {
         format!("{}ms", self.start.elapsed().as_millis())
+    }
+
+    /// Renders help, with the [`Cli::help_renderer`] for a human.
+    fn render_help(&self, help: &help::Help) -> String {
+        match self.cli.hooks.help.as_ref().filter(|_| self.human) {
+            Some(render) => render(help),
+            None => help.render(),
+        }
+    }
+
+    /// Renders the help of a command group.
+    fn group_help(&self, name: &str, options: &help::Options<'_>) -> String {
+        self.render_help(&help::Help::group(name, options))
+    }
+
+    /// Renders the help of a command.
+    fn command_text(&self, name: &str, options: &help::Options<'_>) -> String {
+        self.render_help(&help::Help::command(name, options))
     }
 
     /// Base help options shared by most help output.
@@ -1709,6 +1742,7 @@ impl Run<'_, '_> {
         }
         let flags = flags;
         let human = tty && !flags.format_explicit;
+        self.human = human;
 
         let filtered = match &cli.globals {
             None => flags.rest.clone(),
@@ -1874,7 +1908,7 @@ impl Run<'_, '_> {
             if let Some(root) = self.root.filter(|_| human && required_args) {
                 self.banner(human, flags.help);
                 let entries = help_entries(&commands);
-                let text = help::format_command(
+                let text = self.command_text(
                     &cli.name,
                     &self.command_help(
                         root,
@@ -1890,7 +1924,7 @@ impl Run<'_, '_> {
             if self.root.is_none() && cli.root_fetch.is_none() {
                 self.banner(human, flags.help);
                 let entries = help_entries(&commands);
-                let text = help::format_root(
+                let text = self.group_help(
                     &cli.name,
                     &help::Options {
                         aliases: &cli.aliases,
@@ -2067,7 +2101,7 @@ impl Run<'_, '_> {
                 path,
             } => {
                 let entries = help_entries(commands);
-                let text = help::format_root(
+                let text = self.group_help(
                     &format!("{} {path}", cli.name),
                     &help::Options {
                         commands: Some(&entries),
@@ -2116,7 +2150,7 @@ impl Run<'_, '_> {
             Resolved::Fetch { gateway, path, .. } => {
                 if *path == cli.name && !commands.is_empty() {
                     let entries = help_entries(&commands);
-                    help::format_root(
+                    self.group_help(
                         &cli.name,
                         &help::Options {
                             aliases: &cli.aliases,
@@ -2143,7 +2177,7 @@ impl Run<'_, '_> {
                 commands,
             } => {
                 let entries = help_entries(commands);
-                help::format_root(
+                self.group_help(
                     &format!("{} {path}", cli.name),
                     &help::Options {
                         commands: Some(&entries),
@@ -2155,7 +2189,7 @@ impl Run<'_, '_> {
             Resolved::Error { .. } => {
                 let entries = help_entries(&commands);
                 match self.root.filter(|_| !entries.is_empty()) {
-                    Some(root) => help::format_command(
+                    Some(root) => self.command_text(
                         &cli.name,
                         &self.command_help(
                             root,
@@ -2165,7 +2199,7 @@ impl Run<'_, '_> {
                             true,
                         ),
                     ),
-                    None => help::format_root(
+                    None => self.group_help(
                         &cli.name,
                         &help::Options {
                             aliases: &cli.aliases,
@@ -2205,7 +2239,7 @@ impl Run<'_, '_> {
                 } else {
                     None
                 };
-                help::format_command(
+                self.command_text(
                     &name,
                     &self.command_help(command, aliases, version, Some(&entries), is_root),
                 )
@@ -2228,7 +2262,7 @@ impl Run<'_, '_> {
                 commands,
             } => {
                 let entries = help_entries(commands);
-                let text = help::format_root(
+                let text = self.group_help(
                     &format!("{} {path}", cli.name),
                     &help::Options {
                         commands: Some(&entries),
@@ -2336,9 +2370,10 @@ impl Run<'_, '_> {
             return;
         }
         let full = flags.llms_full;
-        let mut entries = manifest_commands(commands, &prefix, full);
+        let details = full && cli.hooks.manifest_details;
+        let mut entries = manifest_commands(commands, &prefix, full, details);
         if let Some(root) = root.filter(|_| !prefix.is_empty()) {
-            entries.push(manifest_entry(&prefix.join(" "), root, full));
+            entries.push(manifest_entry(&prefix.join(" "), root, full, details));
         }
         entries.sort_by(|a, b| {
             js::locale_compare(
@@ -2348,7 +2383,13 @@ impl Run<'_, '_> {
         });
         let mut manifest = Map::new();
         manifest.insert("version".into(), "incur.v1".into());
+        if cli.hooks.manifest_details {
+            crate::hooks::identity(&mut manifest, cli);
+        }
         manifest.insert("commands".into(), entries.into());
+        if cli.hooks.manifest_details {
+            crate::hooks::groups(&mut manifest, commands, &prefix, description);
+        }
         if let Some(globals) = &cli.globals {
             manifest.insert("globals".into(), schema::json_schema(globals));
         }
@@ -2397,7 +2438,7 @@ impl Run<'_, '_> {
             ))
             .describe("Shell to generate completions for"),
         )]);
-        let text = help::format_command(
+        let text = self.command_text(
             &format!("{name} completions"),
             &help::Options {
                 args: Some(&args),
@@ -2439,7 +2480,7 @@ impl Run<'_, '_> {
                 Vec::new()
             };
             let description = BUILTINS.iter().find(|b| b.0 == builtin).map(|b| b.1);
-            let text = help::format_root(
+            let text = self.group_help(
                 &format!("{name} {builtin}"),
                 &help::Options {
                     aliases: &aliases,
@@ -2541,7 +2582,7 @@ impl Run<'_, '_> {
                 _ => None,
             };
             let aliases = found.3.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
-            let text = help::format_command(
+            let text = self.command_text(
                 &format!("{name} {builtin} {}", found.1),
                 &help::Options {
                     aliases: &aliases,
@@ -3167,16 +3208,13 @@ impl Run<'_, '_> {
                 root: words.len() <= 1,
                 ..self.help_options()
             };
-            for (flag, description) in help::global_flags(&options) {
-                for value in flag
-                    .split(", ")
-                    .map(|f| f.split_once(' ').map_or(f, |(name, _)| name))
-                {
-                    if value.starts_with(current) && !candidates.iter().any(|c| c.value == value) {
+            for flag in help::global_flags(&options) {
+                for value in &flag.names {
+                    if value.starts_with(current) && !candidates.iter().any(|c| &c.value == value) {
                         candidates.push(completions::Candidate {
-                            description: Some(description.into()),
+                            description: Some(flag.description.clone()),
                             no_space: false,
-                            value: value.into(),
+                            value: value.clone(),
                         });
                     }
                 }
@@ -3594,11 +3632,26 @@ impl Run<'_, '_> {
         };
         // Parsing reads only argv, defaults, and the environment, so it runs up front; the
         // terminal step reports its result after middleware, as TypeScript does.
-        let parsed = parser::parse(
+        let prompt = cli.hooks.prompt.clone();
+        let tty = self.io.tty;
+        let mut fill = |fields| {
+            prompt.as_ref().and_then(|prompt| {
+                prompt(&crate::hooks::Missing {
+                    command: path.to_owned(),
+                    fields,
+                    tty,
+                })
+            })
+        };
+        let parsed = parser::parse_filled(
             &argv,
             command.args.as_ref(),
             command.options.as_ref(),
             defaults.as_ref(),
+            cli.hooks
+                .prompt
+                .is_some()
+                .then_some(&mut fill as parser::Fill<'_>),
         )
         .and_then(|parsed| {
             let env = match &command.env {
@@ -3735,47 +3788,49 @@ impl Run<'_, '_> {
     /// Writes human validation errors followed by command help.
     fn validation_help(&mut self, command: &Command, path: &str, error: &Error) {
         let cli = self.cli;
-        let mut lines = Vec::new();
-        for field in error.field_errors.iter().flatten() {
-            let mut parts = field.path.split('.');
-            let head = parts.next().unwrap_or_default();
-            let tail = parts.collect::<Vec<_>>();
-            let suffix = if tail.is_empty() {
-                String::new()
-            } else {
-                format!(".{}", tail.join("."))
-            };
-            let (kind, label) = if command
-                .options
-                .as_ref()
-                .and_then(|o| o.field(head))
-                .is_some()
-            {
-                ("option", format!("--{}{suffix}", js::to_kebab(head)))
-            } else if command.env.as_ref().and_then(|e| e.field(head)).is_some() {
-                ("environment variable", format!("{head}{suffix}"))
-            } else {
-                ("argument", format!("<{}>", field.path))
-            };
-            lines.push(if field.missing {
-                format!("Error: missing required {kind} {label}")
-            } else if kind == "environment variable" {
-                format!(
-                    "Error: invalid value for environment variable {label}: {}",
-                    field.message
-                )
-            } else {
-                format!("Error: invalid value for {label}: {}", field.message)
-            });
-        }
-        lines.push("See below for usage.".into());
-        lines.push(String::new());
+        let problems = error
+            .field_errors
+            .iter()
+            .flatten()
+            .map(|field| {
+                let mut parts = field.path.split('.');
+                let head = parts.next().unwrap_or_default();
+                let tail = parts.collect::<Vec<_>>();
+                let suffix = if tail.is_empty() {
+                    String::new()
+                } else {
+                    format!(".{}", tail.join("."))
+                };
+                let (source, label) = if command
+                    .options
+                    .as_ref()
+                    .and_then(|o| o.field(head))
+                    .is_some()
+                {
+                    (
+                        help::Source::Flag,
+                        format!("--{}{suffix}", js::to_kebab(head)),
+                    )
+                } else if command.env.as_ref().and_then(|e| e.field(head)).is_some() {
+                    (help::Source::Environment, format!("{head}{suffix}"))
+                } else {
+                    (help::Source::Argument, format!("<{}>", field.path))
+                };
+                help::Problem {
+                    label,
+                    message: field.message.clone(),
+                    missing: field.missing,
+                    path: field.path.clone(),
+                    source,
+                }
+            })
+            .collect();
         let name = if path == cli.name {
             cli.name.clone()
         } else {
             format!("{} {path}", cli.name)
         };
-        lines.push(help::format_command(
+        let mut help = help::Help::command(
             &name,
             &help::Options {
                 args: command.args.as_ref(),
@@ -3789,8 +3844,10 @@ impl Run<'_, '_> {
                 usage: &command.usage,
                 ..help::Options::default()
             },
-        ));
-        self.error_line(&lines.join("\n"));
+        );
+        help.problems = Some(problems);
+        let text = self.render_help(&help);
+        self.error_line(&text);
         self.exit = error.exit_code.unwrap_or(1);
     }
 

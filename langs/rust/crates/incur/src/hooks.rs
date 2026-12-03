@@ -1,0 +1,202 @@
+//! Opt-in hooks for the CLI process: a renderer for terminal help, a prompt for missing
+//! arguments and options, and extra details in the JSON manifest.
+//!
+//! Every hook is off by default, so output matches the TypeScript reference. They apply to the
+//! command line only: MCP tool calls and HTTP requests never render help or prompt.
+
+use std::sync::Arc;
+
+use indexmap::IndexMap;
+use serde_json::{Map, Value};
+
+use crate::cli::{self, Cli, Entry};
+use crate::command::Command;
+use crate::help::{Help, Source};
+use crate::schema::Type;
+
+/// Renders terminal help.
+type Renderer = Arc<dyn Fn(&Help) -> String + Send + Sync>;
+
+/// Asks for missing input.
+type Prompter = Arc<dyn Fn(&Missing) -> Option<Map<String, Value>> + Send + Sync>;
+
+/// The hooks of a [`Cli`].
+#[derive(Clone, Default)]
+pub(crate) struct Hooks {
+    /// Renders help on a terminal.
+    pub(crate) help: Option<Renderer>,
+    /// Adds command details, the CLI's identity, and group descriptions to the JSON manifest.
+    pub(crate) manifest_details: bool,
+    /// Asks for missing required arguments and options.
+    pub(crate) prompt: Option<Prompter>,
+}
+
+/// Required input a command invocation left out, passed to
+/// [`Cli::prompt_missing`].
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Missing {
+    /// The command path, such as `pr create`.
+    pub command: String,
+    /// The missing fields: arguments first, in order, then options.
+    pub fields: Vec<MissingField>,
+    /// Whether stdout is a terminal.
+    pub tty: bool,
+}
+
+/// A required argument or option the invocation left out.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct MissingField {
+    /// The field as the command line spells it: `<name>` or `--name`.
+    pub label: String,
+    /// The schema field name, which keys the value returned for it.
+    pub name: String,
+    /// Whether the field is an argument or an option.
+    pub source: Source,
+    /// The field's type, with its description, enum values, and constraints.
+    pub ty: Type,
+    /// The type label help shows, such as `string`, `number`, or `a|b` for an enum.
+    pub value: String,
+}
+
+impl Cli {
+    /// Renders help on a terminal with `render`, in place of incur's plain text.
+    ///
+    /// incur calls it when it prints help for a human (stdout is a terminal and no `--format` or
+    /// `--json` is passed): root and group help, command help, and the usage shown after a
+    /// validation error, whose [`Help::problems`] list what failed. Help for fetch commands and
+    /// for the built-in `completions`, `mcp`, and `skills` commands stays plain text, and output
+    /// for agents, `--llms`, and `--schema` do not change. [`Help::render`] returns the default
+    /// text, so a renderer can fall back to it.
+    ///
+    /// ```
+    /// use incur::Cli;
+    ///
+    /// let cli = Cli::new("tool").help_renderer(|help| help.render().to_uppercase());
+    /// ```
+    #[must_use]
+    pub fn help_renderer<F>(mut self, render: F) -> Self
+    where
+        F: Fn(&Help) -> String + Send + Sync + 'static,
+    {
+        self.hooks.help = Some(Arc::new(render));
+        self
+    }
+
+    /// Asks for required arguments and options an invocation leaves out, before incur reports
+    /// them as missing.
+    ///
+    /// incur calls `prompt` once per invocation with every missing field. It returns values keyed
+    /// by field name, or `None` to decline. incur adds the values to the input and validates it
+    /// as usual, so invalid or still-missing values fail as if they had been passed. A string
+    /// value for a number or boolean option is coerced as argv is; an array field takes an
+    /// array. It runs before middleware. Only the command line calls it, never MCP or HTTP;
+    /// check [`Missing::tty`] before reading from a terminal.
+    ///
+    /// ```
+    /// use incur::Cli;
+    /// use serde_json::{Map, Value};
+    ///
+    /// let cli = Cli::new("tool").prompt_missing(|prompt| {
+    ///     prompt.tty.then(|| {
+    ///         prompt
+    ///             .fields
+    ///             .iter()
+    ///             .map(|field| (field.name.clone(), Value::from("value")))
+    ///             .collect::<Map<_, _>>()
+    ///     })
+    /// });
+    /// ```
+    #[must_use]
+    pub fn prompt_missing<F>(mut self, prompt: F) -> Self
+    where
+        F: Fn(&Missing) -> Option<Map<String, Value>> + Send + Sync + 'static,
+    {
+        self.hooks.prompt = Some(Arc::new(prompt));
+        self
+    }
+
+    /// Adds details to the JSON manifest (`--llms --format json` and `--llms-full --format
+    /// json`): a `cli` object with the CLI's name, description, and version, and a `groups` map
+    /// from each command group's path to its description. `--llms-full` also gives each command
+    /// its `aliases`, its `hint`, and `destructive: true` when it is destructive.
+    ///
+    /// The Markdown manifest does not change.
+    ///
+    /// ```
+    /// use incur::Cli;
+    ///
+    /// let cli = Cli::new("tool").manifest_details(true);
+    /// ```
+    #[must_use]
+    // Not inlined across crates, which would drop the coverage counters of a one-line builder.
+    #[inline(never)]
+    pub fn manifest_details(mut self, enabled: bool) -> Self {
+        self.hooks.manifest_details = enabled;
+        self
+    }
+}
+
+/// Adds a command's aliases, hint, and destructive flag to its `--llms-full` manifest entry.
+pub(crate) fn command_details(out: &mut Map<String, Value>, command: &Command) {
+    if !command.aliases.is_empty() {
+        out.insert("aliases".into(), command.aliases.clone().into());
+    }
+    if cli::destructive(command) {
+        out.insert("destructive".into(), true.into());
+    }
+    if let Some(hint) = command.hint.as_ref().filter(|h| !h.is_empty()) {
+        out.insert("hint".into(), hint.clone().into());
+    }
+}
+
+/// Adds the CLI's name, description, and version to a JSON manifest.
+pub(crate) fn identity(manifest: &mut Map<String, Value>, cli: &Cli) {
+    let mut identity = Map::new();
+    identity.insert("name".into(), cli.name.clone().into());
+    if let Some(description) = cli.description.as_ref().filter(|d| !d.is_empty()) {
+        identity.insert("description".into(), description.clone().into());
+    }
+    if let Some(version) = &cli.version {
+        identity.insert("version".into(), version.clone().into());
+    }
+    manifest.insert("cli".into(), identity.into());
+}
+
+/// Adds a map from each described command group's path to its description to a JSON manifest,
+/// including the group the manifest is scoped to.
+pub(crate) fn groups(
+    manifest: &mut Map<String, Value>,
+    commands: &IndexMap<String, Entry>,
+    prefix: &[String],
+    description: Option<&str>,
+) {
+    let mut groups = Map::new();
+    if let Some(description) = description.filter(|d| !d.is_empty() && !prefix.is_empty()) {
+        groups.insert(prefix.join(" "), description.into());
+    }
+    collect_groups(&mut groups, commands, prefix);
+    if !groups.is_empty() {
+        manifest.insert("groups".into(), groups.into());
+    }
+}
+
+/// Collects group descriptions, depth first.
+fn collect_groups(
+    groups: &mut Map<String, Value>,
+    commands: &IndexMap<String, Entry>,
+    prefix: &[String],
+) {
+    for (name, entry) in commands {
+        let Entry::Group(group) = entry else {
+            continue;
+        };
+        let mut path = prefix.to_vec();
+        path.push(name.clone());
+        if let Some(description) = group.description.as_ref().filter(|d| !d.is_empty()) {
+            groups.insert(path.join(" "), description.clone().into());
+        }
+        collect_groups(groups, &group.commands, &path);
+    }
+}
