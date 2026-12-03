@@ -58,22 +58,16 @@ error: `hint` describes a command, but an enum is a command group
 77 | #[incur(hint = "Commands")]
    |         ^^^^
 
-error: `example` describes a command, but an enum is a command group
-  --> tests/ui/parser_rejected.rs:83:28
-   |
-83 | #[incur(middleware = noop, example = "status")]
-   |                            ^^^^^^^
-
 error: expected `command` or `description`
-  --> tests/ui/parser_rejected.rs:90:21
+  --> tests/ui/parser_rejected.rs:84:21
    |
-90 |     #[incur(example(text = "status"))]
+84 |     #[incur(example(text = "status"))]
    |                     ^^^^
 
 error: expected `args`, `options`, `prefix`, or `suffix`
-  --> tests/ui/parser_rejected.rs:96:19
+  --> tests/ui/parser_rejected.rs:90:19
    |
-96 |     #[incur(usage(flags = ["a"]))]
+90 |     #[incur(usage(flags = ["a"]))]
    |                   ^^^^^
 
 error[E0277]: the trait bound `Group: Schema` is not satisfied

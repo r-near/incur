@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use futures::stream;
-use incur::help::{Help, Kind, Terminal};
+use incur::help::{Colors, Help, Kind, Terminal};
 use incur::schema::Kind as SchemaKind;
 use incur::{
     Cli, Command, Context, CtaBlock, Error, Failure, Fetch, FetchCommand, Io, Schema, Success,
@@ -213,6 +213,35 @@ fn renderers_see_the_terminal() {
     assert_eq!(help.width, None);
     // Help built directly has the default terminal.
     assert_eq!(Help::fetch("tool api", None).terminal, Terminal::default());
+}
+
+#[test]
+fn terminals_report_their_color_depth() {
+    use incur::help::Colors::{Ansi, Ansi256, TrueColor};
+    let cases: [(&[(&str, &str)], Colors); 14] = [
+        (&[], TrueColor),
+        (&[("TERM", "")], TrueColor),
+        (&[("TERM", "xterm")], Ansi),
+        (&[("TERM", "xterm-256color")], Ansi256),
+        (
+            &[("TERM", "xterm-256color"), ("COLORTERM", "truecolor")],
+            TrueColor,
+        ),
+        (&[("TERM", "xterm"), ("COLORTERM", "24BIT")], TrueColor),
+        (&[("TERM", "xterm"), ("COLORTERM", "no")], Ansi),
+        (&[("TERM", "screen"), ("COLORTERM", "truecolor")], Ansi256),
+        (&[("TERM", "tmux-256color")], Ansi256),
+        (&[("TERM", "xterm-kitty")], TrueColor),
+        (&[("TERM", "st-256color")], TrueColor),
+        (&[("TERM", "xterm-direct")], TrueColor),
+        (&[("TERM", "vt100"), ("WT_SESSION", "1")], TrueColor),
+        (&[("TERM", "vt100"), ("WT_SESSION", "")], Ansi),
+    ];
+    for (env, colors) in cases {
+        let (help, failure) = terminals(env);
+        assert_eq!((help.colors, failure.colors), (colors, colors), "{env:?}");
+    }
+    assert!(Ansi < Ansi256 && Ansi256 < TrueColor);
 }
 
 #[test]
@@ -458,6 +487,85 @@ fn failures_name_the_command() {
     assert_eq!(seen.lock().unwrap()[0].command.as_deref(), Some(""));
 }
 
+#[test]
+fn failures_carry_the_exit_code_and_usage() {
+    let cli = richer()
+        .usage_exit_code(2)
+        .command(
+            "pending",
+            Command::new().run(|_: Context| -> Result<Value, Error> {
+                Err(Error::new("TX_PENDING", "Still pending")
+                    .exit_code(5)
+                    .details(json!({ "hash": "8xK2" })))
+            }),
+        )
+        .command(
+            "guarded",
+            Command::new()
+                .middleware(|_, _| async { Err(Error::new("LOCKED", "Locked")) })
+                .run(|_: Context<ListArgs>| json!({})),
+        );
+    let (cli, seen) = captured(cli);
+    let cases: [(&[&str], i32, bool); 10] = [
+        (&["--token-limit", "x"], 2, true),
+        (&["nope"], 2, true),
+        (&["mcp", "nope"], 2, true),
+        (&["completions", "tcsh"], 2, true),
+        (&["list", "alice", "--bogus"], 2, true),
+        (&["fail"], 1, false),
+        (&["flow"], 1, false),
+        (&["pending"], 5, false),
+        // Middleware replaces the parse error of a missing argument with its own.
+        (&["guarded"], 1, false),
+        (&["pr"], 1, false),
+    ];
+    for (argv, exit, _) in cases {
+        assert_eq!(serve(&cli, argv, true, &[]).exit, exit, "{argv:?}");
+    }
+    let seen = seen.lock().unwrap();
+    let got = seen
+        .iter()
+        .map(|failure| (failure.exit_code, failure.usage))
+        .collect::<Vec<_>>();
+    let expected = cases.map(|(_, exit, usage)| (exit, usage));
+    assert_eq!(got, expected);
+    // The renderer gets the error itself, with its exit code and details.
+    let pending = &seen[7];
+    assert_eq!(pending.error.exit_code, Some(5));
+    assert_eq!(
+        pending.error.details.as_deref(),
+        Some(&json!({ "hash": "8xK2" }))
+    );
+    // Suggestions are `None` when there are none, and `Some` with commands otherwise.
+    assert!(
+        seen[5]
+            .suggestions
+            .as_ref()
+            .is_some_and(|s| !s.commands.is_empty())
+    );
+    assert!(seen[7].suggestions.is_none());
+}
+
+#[test]
+fn renderer_color_follows_the_stream_it_writes() {
+    let stderr_tty = std::io::IsTerminal::is_terminal(&std::io::stderr());
+    let (cli, seen) = captured(base().errors_to_stderr(true));
+    serve(&cli, &["fail"], true, &[]);
+    assert_eq!(seen.lock().unwrap()[0].terminal.color, stderr_tty);
+    let (cli, seen) = captured(base());
+    serve(&cli, &["fail"], true, &[]);
+    assert!(seen.lock().unwrap()[0].terminal.color);
+    // Validation help goes where errors go.
+    let colors = |cli: Cli| {
+        helps(cli, &[&["list"], &["list", "--help"]])
+            .iter()
+            .map(|help| help.terminal.color)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(colors(richer().errors_to_stderr(true)), [stderr_tty, true]);
+    assert_eq!(colors(richer()), [true, true]);
+}
+
 /// Captures every help a renderer receives.
 fn helps(cli: Cli, argv: &[&[&str]]) -> Vec<Help> {
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -498,7 +606,8 @@ fn help_entries_and_flags_carry_details() {
     assert_eq!(list.args[0].name, "owner");
     assert!(matches!(list.args[0].ty.kind, SchemaKind::String { .. }));
     assert_eq!(list.options.len(), 2);
-    assert_eq!(list.examples[0].command, "alice --sort name");
+    // Entry examples are full command lines, as the help's own are.
+    assert_eq!(list.examples[0].command, "tool list alice --sort name");
     assert_eq!(entry("pr").kind, Kind::Group);
     assert!(entry("pr").options.is_empty());
     assert_eq!(entry("api").kind, Kind::Fetch);
@@ -524,5 +633,69 @@ fn help_entries_and_flags_carry_details() {
     assert_eq!(
         command.args[0].ty.description.as_deref(),
         Some("Who owns the items")
+    );
+}
+
+#[derive(Deserialize, Schema)]
+#[expect(dead_code, reason = "Only the schema matters.")]
+struct Network {
+    /// The network to use
+    network: Option<String>,
+}
+
+#[test]
+fn validation_help_has_the_data_of_command_help() {
+    let cli = richer().globals::<Network>().aliases(["t"]);
+    let seen = helps(cli.clone(), &[&["list"], &["list", "--help"]]);
+    let [invalid, help] = &seen[..] else {
+        panic!("{seen:?}")
+    };
+    assert!(invalid.problems.is_some());
+    assert_eq!(invalid.custom_globals.len(), 1);
+    let mut invalid = invalid.clone();
+    invalid.problems = None;
+    assert_eq!(&invalid, help);
+    // Without a renderer, the text matches TypeScript, which leaves the globals out.
+    let plain = serve(&cli, &["list"], true, &[]);
+    assert!(!plain.stdout.contains("--network"), "{}", plain.stdout);
+    assert!(
+        serve(&cli, &["list", "--help"], true, &[])
+            .stdout
+            .contains("--network")
+    );
+}
+
+#[test]
+fn groups_have_examples() {
+    let pr = Cli::new("pr")
+        .example("merge 12", Some("Merge a pull request"))
+        .command("merge", Command::new().run(|_: Context| json!({})));
+    let cli = Cli::new("tool")
+        .update(false)
+        .sync(false)
+        .example("pr merge 12", None)
+        .command("status", Command::new().run(|_: Context| json!({})))
+        .group(pr);
+    let seen = helps(cli.clone(), &[&["--help"], &["pr", "--help"], &["pr"]]);
+    let commands = |help: &Help| {
+        help.examples
+            .iter()
+            .map(|example| (example.command.clone(), example.description.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(commands(&seen[0]), [("tool pr merge 12".to_owned(), None)]);
+    let pr = [(
+        "tool pr merge 12".to_owned(),
+        Some("Merge a pull request".to_owned()),
+    )];
+    assert_eq!(commands(&seen[1]), pr);
+    assert_eq!(commands(&seen[2]), pr);
+    // Group examples are in the plain help too.
+    let root = serve(&cli, &["--help"], true, &[]).stdout;
+    assert!(root.contains("Examples:\n  tool pr merge 12\n"), "{root}");
+    let group = serve(&cli, &["pr", "--help"], true, &[]).stdout;
+    assert!(
+        group.contains("  tool pr merge 12  # Merge a pull request\n"),
+        "{group}"
     );
 }

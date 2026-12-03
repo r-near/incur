@@ -80,12 +80,6 @@ enum EnumHint {
 }
 
 #[derive(Parser)]
-#[incur(middleware = noop, example = "status")]
-enum EnumExample {
-    Status,
-}
-
-#[derive(Parser)]
 enum BadExample {
     #[incur(example(text = "status"))]
     Status,

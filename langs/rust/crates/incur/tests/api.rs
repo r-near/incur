@@ -2518,7 +2518,7 @@ struct DeployOutput {
 
 /// Database commands
 #[derive(Debug, Parser)]
-#[incur(middleware = trace_db)]
+#[incur(middleware = trace_db, example = "migrate")]
 enum Db {
     /// Run migrations
     Migrate,
@@ -2534,6 +2534,7 @@ enum Db {
 /// Operations tooling.
 #[derive(Debug, Parser)]
 #[incur(name = "ops", version = "2.0.0", aliases = ["op"], middleware = trace_ops)]
+#[incur(example(command = "db migrate", description = "Migrate the database"))]
 enum Ops {
     /// Show status
     Status,
@@ -2782,6 +2783,9 @@ fn hides_mcp_when_parsing() {
     Usage: ops <command>
     Aliases: op
 
+    Examples:
+      ops db migrate  # Migrate the database
+
     Commands:
       admin   Database admin
       db      Database commands
@@ -2916,6 +2920,9 @@ fn hides_mcp_when_parsing() {
     ops admin — Database admin
 
     Usage: ops admin <command>
+
+    Examples:
+      ops admin migrate
 
     Commands:
       migrate  Run migrations
