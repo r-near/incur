@@ -136,6 +136,8 @@ impl From<Option<Map<String, Value>>> for Answer {
 }
 
 impl From<Map<String, Value>> for Answer {
+    // Not inlined across crates, which would drop the coverage counters of a one-line function.
+    #[inline(never)]
     fn from(values: Map<String, Value>) -> Self {
         Self::Values(values)
     }
