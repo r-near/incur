@@ -720,13 +720,15 @@ impl Cli {
     /// with the command's exit code.
     ///
     /// With the default `tokio` feature, blocks on a current-thread tokio runtime with every
-    /// driver the dependency graph enables, so handlers may await tokio timers and IO. Inside a
-    /// running async runtime, await [`Cli::serve_async`] instead: tokio refuses to start a
-    /// runtime within another. Without the feature, a minimal executor parks the thread between
-    /// polls, which suits synchronous handlers and runtime-agnostic futures.
+    /// driver the dependency graph enables, so handlers may await tokio timers and IO. Called
+    /// inside a running tokio runtime, such as from a hook or a handler, it runs on a thread of
+    /// its own, since tokio refuses to start a runtime within another; await
+    /// [`Cli::serve_async`] to stay on the caller's runtime. Without the feature, a minimal
+    /// executor parks the thread between polls, which suits synchronous handlers and
+    /// runtime-agnostic futures.
     pub fn serve(&self) {
         // The runtime fails to start only when the operating system refuses its drivers.
-        let code = block_on(self.serve_process());
+        let code = block_on(|| self.serve_process());
         exit(code.unwrap_or_else(|error| fail(&mut std::io::stderr(), &error.into())));
     }
 
@@ -737,9 +739,10 @@ impl Cli {
     }
 
     /// Runs the CLI with explicit arguments and I/O, blocking like [`Cli::serve`]. Returns the
-    /// exit code.
+    /// exit code. A hook may call it, on this CLI or another, to render with incur's output.
     pub fn serve_with(&self, argv: &[String], io: &mut Io<'_>) -> i32 {
-        block_on(self.run(argv, io)).unwrap_or_else(|error| fail(io.stderr, &error.into()))
+        let code = block_on(|| self.run(argv, io));
+        code.unwrap_or_else(|error| fail(io.stderr, &error.into()))
     }
 
     /// Runs the CLI with explicit arguments and I/O on the caller's async runtime. Returns the
@@ -904,17 +907,32 @@ impl Stream for ProcessLines {
 
 /// Drives a future to completion on a current-thread tokio runtime with every enabled driver.
 #[cfg(feature = "tokio")]
-fn block_on<F: Future>(future: F) -> std::io::Result<F::Output> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    Ok(runtime.block_on(future))
+fn block_on<F: Future>(start: impl FnOnce() -> F + Send) -> std::io::Result<F::Output>
+where
+    F::Output: Send,
+{
+    let run = move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        Ok(runtime.block_on(start()))
+    };
+    if tokio::runtime::Handle::try_current().is_err() {
+        return run();
+    }
+    // tokio panics when a runtime starts inside another, as when a hook calls back into incur,
+    // so the nested run gets a thread of its own.
+    std::thread::scope(|scope| scope.spawn(run).join())
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
 /// Drives a future to completion on the current thread, parking it until the future's waker
 /// fires. Synchronous handlers complete on the first poll.
 #[cfg(not(feature = "tokio"))]
-fn block_on<F: Future>(future: F) -> std::io::Result<F::Output> {
+fn block_on<F: Future>(start: impl FnOnce() -> F + Send) -> std::io::Result<F::Output>
+where
+    F::Output: Send,
+{
     /// Wakes the blocked thread.
     struct Unpark(std::thread::Thread);
 
@@ -924,7 +942,7 @@ fn block_on<F: Future>(future: F) -> std::io::Result<F::Output> {
         }
     }
 
-    let mut future = std::pin::pin!(future);
+    let mut future = std::pin::pin!(start());
     let waker = std::task::Waker::from(Arc::new(Unpark(std::thread::current())));
     let mut cx = std::task::Context::from_waker(&waker);
     loop {
