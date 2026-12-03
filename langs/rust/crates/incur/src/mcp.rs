@@ -74,6 +74,8 @@ pub struct Mcp {
     pub(crate) instructions: Option<String>,
     /// The server name, defaulting to the CLI name.
     pub(crate) name: Option<String>,
+    /// Whether a bare `<cli> mcp` serves MCP over stdio, like `--mcp`.
+    pub(crate) serve_bare: bool,
     /// Whether MCP over HTTP is stateless.
     pub(crate) stateless: bool,
     /// The human-readable server title.
@@ -108,6 +110,7 @@ impl Mcp {
             include: Vec::new(),
             instructions: None,
             name: None,
+            serve_bare: false,
             stateless: true,
             title: None,
         }
@@ -168,6 +171,22 @@ impl Mcp {
     #[must_use]
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
+        self
+    }
+
+    /// Makes a bare `<cli> mcp`, with no subcommand, serve MCP over stdio as `--mcp` does,
+    /// instead of printing help for the `mcp` built-in. Agent configs often register stdio
+    /// servers as `<cli> mcp`. `mcp add`, `mcp doctor`, and `mcp --help` are unchanged, and a
+    /// registered `mcp` command still shadows the built-in.
+    ///
+    /// ```
+    /// use incur::{Cli, Mcp};
+    ///
+    /// let cli = Cli::new("tool").mcp(Mcp::new().serve_bare(true));
+    /// ```
+    #[must_use]
+    pub fn serve_bare(mut self, enabled: bool) -> Self {
+        self.serve_bare = enabled;
         self
     }
 

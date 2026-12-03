@@ -1836,6 +1836,17 @@ impl Run<'_, '_> {
             return;
         }
 
+        // A bare `mcp` serves stdio when the CLI opts in.
+        if cli.mcp.serve_bare
+            && cli.builtin_enabled("mcp")
+            && !flags.help
+            && let Some(index) = builtin_index("mcp")
+            && filtered.get(index + 1).is_none()
+        {
+            self.mcp_stdio(&flags, human).await;
+            return;
+        }
+
         for builtin in ["skills", "mcp"] {
             if !cli.builtin_enabled(builtin) {
                 continue;
