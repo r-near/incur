@@ -3755,14 +3755,22 @@ impl Run<'_, '_> {
         // terminal step reports its result after middleware, as TypeScript does.
         let prompt = cli.hooks.prompt.clone();
         let tty = self.io.tty;
+        let mut canceled = false;
         let mut fill = |fields| {
-            prompt.as_ref().and_then(|prompt| {
-                prompt(&crate::hooks::Missing {
-                    command: path.to_owned(),
-                    fields,
-                    tty,
-                })
-            })
+            let answer = prompt.as_ref()?(&crate::hooks::Missing {
+                command: path.to_owned(),
+                fields,
+                stdin_tty: std::io::IsTerminal::is_terminal(&std::io::stdin()),
+                tty,
+            });
+            match answer {
+                crate::hooks::Answer::Values(values) => Some(values),
+                crate::hooks::Answer::Skip => None,
+                crate::hooks::Answer::Cancel => {
+                    canceled = true;
+                    None
+                }
+            }
         };
         let parsed = parser::parse_filled(
             &argv,
@@ -3782,14 +3790,20 @@ impl Run<'_, '_> {
             Ok((parsed, env))
         })
         .map_err(|error| cli.machine.usage(error));
-        let executed = execute::execute(
-            chain,
-            context,
-            command.handler.clone(),
-            parsed,
-            Elicit::default(),
-        )
-        .await;
+        let executed = if canceled {
+            let error = Error::new("CANCELED", "Canceled.")
+                .exit_code(cli.hooks.cancel_exit_code.unwrap_or(130));
+            Executed::Error(error)
+        } else {
+            execute::execute(
+                chain,
+                context,
+                command.handler.clone(),
+                parsed,
+                Elicit::default(),
+            )
+            .await
+        };
         self.report(executed, Some(command), path, output).await;
     }
 

@@ -25,11 +25,13 @@ type ErrorRenderer = Arc<dyn Fn(&Failure) -> String + Send + Sync>;
 type OutputRenderer = Arc<dyn Fn(&Success) -> String + Send + Sync>;
 
 /// Asks for missing input.
-type Prompter = Arc<dyn Fn(&Missing) -> Option<Map<String, Value>> + Send + Sync>;
+type Prompter = Arc<dyn Fn(&Missing) -> Answer + Send + Sync>;
 
 /// The hooks of a [`Cli`].
 #[derive(Clone, Default)]
 pub(crate) struct Hooks {
+    /// The exit code of a canceled prompt.
+    pub(crate) cancel_exit_code: Option<i32>,
     /// Renders errors on a terminal.
     pub(crate) error: Option<ErrorRenderer>,
     /// Renders help on a terminal.
@@ -105,8 +107,72 @@ pub struct Missing {
     pub command: String,
     /// The missing fields: arguments first, in order, then options.
     pub fields: Vec<MissingField>,
+    /// Whether the process's standard input is a terminal, which a prompt reads answers from.
+    /// It is the process's, not [`Io::stdin`](crate::Io::stdin), which carries `--mcp` messages.
+    pub stdin_tty: bool,
     /// Whether stdout is a terminal.
     pub tty: bool,
+}
+
+/// What a [`Cli::prompt_missing`] hook returns. `Option<Map>` converts to it: `Some` is
+/// [`Answer::Values`] and `None` is [`Answer::Skip`].
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Answer {
+    /// Values keyed by field name, validated as if the invocation had passed them.
+    Values(Map<String, Value>),
+    /// No values: the fields stay missing, and incur reports them.
+    Skip,
+    /// The person canceled, such as with Esc or Ctrl-C. The command fails with code
+    /// `CANCELED` and the [`Cli::cancel_exit_code`], without running middleware or the
+    /// handler.
+    Cancel,
+}
+
+impl From<Option<Map<String, Value>>> for Answer {
+    fn from(values: Option<Map<String, Value>>) -> Self {
+        values.map_or(Self::Skip, Self::Values)
+    }
+}
+
+impl From<Map<String, Value>> for Answer {
+    fn from(values: Map<String, Value>) -> Self {
+        Self::Values(values)
+    }
+}
+
+impl MissingField {
+    /// Checks an answer for this field as incur will once every field is answered: an option's
+    /// string is coerced as argv is, then the value is validated against the field's type.
+    /// Returns the value incur will use, or the validation message, so a prompt can ask again
+    /// before moving on.
+    ///
+    /// # Errors
+    ///
+    /// Returns the validation message when the value does not match the field's type.
+    pub fn check(&self, value: &Value) -> Result<Value, String> {
+        let value = match self.source {
+            Source::Flag => crate::parser::coerce(value.clone(), Some(&self.ty)),
+            _ => value.clone(),
+        };
+        let field = crate::schema::Field {
+            alias: None,
+            name: self.name.clone(),
+            ty: self.ty.clone(),
+        };
+        let mut input = Map::new();
+        input.insert(self.name.clone(), value);
+        match crate::parser::validate(&Type::object(vec![field]), &input) {
+            Ok(parsed) => Ok(parsed.get(&self.name).cloned().unwrap_or(Value::Null)),
+            Err(error) => Err(error
+                .field_errors
+                .iter()
+                .flatten()
+                .map(|field| field.message.as_str())
+                .collect::<Vec<_>>()
+                .join("; ")),
+        }
+    }
 }
 
 /// A required argument or option the invocation left out.
@@ -199,12 +265,15 @@ impl Cli {
     /// Asks for required arguments and options an invocation leaves out, before incur reports
     /// them as missing.
     ///
-    /// incur calls `prompt` once per invocation with every missing field. It returns values keyed
-    /// by field name, or `None` to decline. incur adds the values to the input and validates it
-    /// as usual, so invalid or still-missing values fail as if they had been passed. A string
-    /// value for a number or boolean option is coerced as argv is; an array field takes an
-    /// array. It runs before middleware. Only the command line calls it, never MCP or HTTP;
-    /// check [`Missing::tty`] before reading from a terminal.
+    /// incur calls `prompt` once per invocation with every missing field. It returns an
+    /// [`Answer`]: values keyed by field name, [`Answer::Skip`] to decline, or
+    /// [`Answer::Cancel`] when the person cancels; `Option<Map>` converts to it. incur adds the
+    /// values to the input and validates it as usual, so invalid or still-missing values fail
+    /// as if they had been passed; [`MissingField::check`] validates one answer up front, so a
+    /// prompt can ask again. A string value for a number or boolean option is coerced as argv
+    /// is; an array field takes an array. It runs before middleware. Only the command line
+    /// calls it, never MCP or HTTP; check [`Missing::tty`] and [`Missing::stdin_tty`] before
+    /// reading from a terminal.
     ///
     /// ```
     /// use incur::Cli;
@@ -221,11 +290,30 @@ impl Cli {
     /// });
     /// ```
     #[must_use]
-    pub fn prompt_missing<F>(mut self, prompt: F) -> Self
+    pub fn prompt_missing<F, R>(mut self, prompt: F) -> Self
     where
-        F: Fn(&Missing) -> Option<Map<String, Value>> + Send + Sync + 'static,
+        F: Fn(&Missing) -> R + Send + Sync + 'static,
+        R: Into<Answer>,
     {
-        self.hooks.prompt = Some(Arc::new(prompt));
+        self.hooks.prompt = Some(Arc::new(move |missing| prompt(missing).into()));
+        self
+    }
+
+    /// Sets the exit code of a prompt the person cancels with [`Answer::Cancel`]. Defaults to
+    /// 130, as for Ctrl-C.
+    ///
+    /// ```
+    /// use incur::{Answer, Cli};
+    ///
+    /// let cli = Cli::new("tool")
+    ///     .prompt_missing(|_| Answer::Cancel)
+    ///     .cancel_exit_code(1);
+    /// ```
+    #[must_use]
+    // Not inlined across crates, which would drop the coverage counters of a one-line builder.
+    #[inline(never)]
+    pub fn cancel_exit_code(mut self, code: i32) -> Self {
+        self.hooks.cancel_exit_code = Some(code);
         self
     }
 

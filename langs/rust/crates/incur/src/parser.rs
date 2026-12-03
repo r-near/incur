@@ -109,7 +109,7 @@ fn set(raw: &mut Map<String, Value>, names: &Names<'_>, name: &str, value: &str)
 }
 
 /// Coerces a raw string to the option's type before validation.
-fn coerce(value: Value, ty: Option<&Type>) -> Value {
+pub(crate) fn coerce(value: Value, ty: Option<&Type>) -> Value {
     match (ty.map(|ty| &ty.kind), &value) {
         (Some(Kind::Number { .. } | Kind::Integer { .. }), Value::String(string)) => {
             number_value(js::to_number(string))

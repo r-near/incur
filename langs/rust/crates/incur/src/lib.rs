@@ -45,7 +45,7 @@ pub use elicit::{Action, Elicit, Elicited};
 pub use errors::{Cta, CtaBlock, Error, FieldError};
 pub use fetch::{Fetch, FetchCommand};
 pub use formatter::Format;
-pub use hooks::{Failure, Missing, MissingField, Success, Suggestion, Suggestions};
+pub use hooks::{Answer, Failure, Missing, MissingField, Success, Suggestion, Suggestions};
 pub use incur_macros::{Parser, Schema};
 pub use mcp::Mcp;
 pub use openapi::Openapi;
