@@ -22,10 +22,14 @@ pub struct Error {
     pub code: String,
     /// Suggested commands to run next.
     pub cta: Option<Box<CtaBlock>>,
+    /// Extra data for agents, such as the hash of a transaction that is still pending. Machine
+    /// output carries it as `details`, after the other fields, and MCP tool errors as
+    /// `_meta.error.details`.
+    pub details: Option<Box<Value>>,
     /// Process exit code. Defaults to 1.
     pub exit_code: Option<i32>,
     /// Per-field validation errors.
-    pub field_errors: Option<Vec<FieldError>>,
+    pub field_errors: Option<Box<[FieldError]>>,
     /// Actionable hint.
     pub hint: Option<String>,
     /// Human-readable message.
@@ -33,6 +37,10 @@ pub struct Error {
     /// Whether the operation can be retried.
     pub retryable: Option<bool>,
 }
+
+// Errors stay under clippy's `result_large_err` limit of 128 bytes, so functions returning
+// `Result<_, Error>` do not trip it, here or downstream.
+const _: () = assert!(size_of::<Error>() <= 120);
 
 impl Error {
     /// Creates an error with a code and message.
@@ -48,6 +56,19 @@ impl Error {
     #[must_use]
     pub fn cta(mut self, cta: CtaBlock) -> Self {
         self.cta = Some(Box::new(cta));
+        self
+    }
+
+    /// Sets extra data for agents, carried as `details` in machine output.
+    ///
+    /// ```
+    /// let error = incur::Error::new("TX_PENDING", "The transaction is still pending")
+    ///     .details(serde_json::json!({ "hash": "8xK2" }));
+    /// assert_eq!(error.to_value()["details"]["hash"], "8xK2");
+    /// ```
+    #[must_use]
+    pub fn details(mut self, details: impl Into<Value>) -> Self {
+        self.details = Some(Box::new(details.into()));
         self
     }
 
@@ -77,8 +98,19 @@ impl Error {
         Self::new("UNKNOWN", error.to_string())
     }
 
-    /// Returns the `error` object of the output envelope.
-    pub(crate) fn to_value(&self) -> Value {
+    /// Returns the error as machine output writes it: `code`, `message`, and the `hint`,
+    /// `retryable`, `fieldErrors`, and `details` that are set. Suggested commands and the exit
+    /// code are left out.
+    ///
+    /// ```
+    /// let error = incur::Error::new("NOT_FOUND", "No such account").hint("Check the name.");
+    /// assert_eq!(
+    ///     error.to_value(),
+    ///     serde_json::json!({ "code": "NOT_FOUND", "message": "No such account", "hint": "Check the name." }),
+    /// );
+    /// ```
+    #[must_use]
+    pub fn to_value(&self) -> Value {
         let mut out = Map::new();
         out.insert("code".into(), self.code.clone().into());
         out.insert("message".into(), self.message.clone().into());
@@ -93,6 +125,9 @@ impl Error {
                 "fieldErrors".into(),
                 field_errors.iter().map(FieldError::to_value).collect(),
             );
+        }
+        if let Some(details) = &self.details {
+            out.insert("details".into(), (**details).clone());
         }
         Value::Object(out)
     }

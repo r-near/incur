@@ -11,13 +11,14 @@ use syn::{
 use crate::{FieldAttrs, RenameRule, doc, field_schema, flattened, unraw};
 
 /// Attributes that describe a command, which a command group does not take.
-const COMMAND_ONLY: [&str; 7] = [
+const COMMAND_ONLY: [&str; 8] = [
     "aliases",
     "destructive",
     "example",
     "hint",
     "middleware",
     "output",
+    "read_only",
     "usage",
 ];
 
@@ -38,6 +39,8 @@ struct CommandAttrs {
     keys: Vec<(String, Span)>,
     /// Middleware functions, in order.
     middleware: Vec<Expr>,
+    /// Whether the command only reads state.
+    read_only: bool,
     /// The command or CLI name.
     name: Option<String>,
     /// The output schema type.
@@ -99,6 +102,7 @@ impl CommandAttrs {
                     "middleware" => out.middleware.push(meta.value()?.parse()?),
                     "name" => out.name = Some(meta.value()?.parse::<LitStr>()?.value()),
                     "output" => out.output = Some(meta.value()?.parse()?),
+                    "read_only" => out.read_only = true,
                     "usage" => out.usages.push(usage(&meta)?),
                     "version" if cli => {
                         out.version = Some(if meta.input.peek(syn::Token![=]) {
@@ -127,6 +131,7 @@ impl CommandAttrs {
         let aliases = &self.aliases;
         let description = option(self.description.clone().or_else(|| doc(attrs)));
         let destructive = self.destructive;
+        let read_only = self.read_only;
         let hint = option(self.hint.clone());
         let output = self.output.as_ref().map_or_else(
             || quote!(::core::option::Option::None),
@@ -158,6 +163,7 @@ impl CommandAttrs {
                 destructive: #destructive,
                 hint: #hint,
                 output: #output,
+                read_only: #read_only,
             }
         }
     }
@@ -285,9 +291,14 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         Data::Enum(data) => {
             // An enum is a command group: only its name, description, aliases (as a CLI),
             // version, and middleware apply.
-            if let Some((key, span)) =
-                attrs.first(&["destructive", "example", "hint", "output", "usage"])
-            {
+            if let Some((key, span)) = attrs.first(&[
+                "destructive",
+                "example",
+                "hint",
+                "output",
+                "read_only",
+                "usage",
+            ]) {
                 return Err(syn::Error::new(
                     *span,
                     format!("`{key}` describes a command, but an enum is a command group"),

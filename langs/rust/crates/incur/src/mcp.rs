@@ -55,6 +55,10 @@ pub enum Discovery {
 /// );
 /// ```
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Each flag is an independent server setting."
+)]
 pub struct Mcp {
     /// Agents `mcp add` registers with by default.
     pub(crate) agents: Vec<String>,
@@ -62,6 +66,8 @@ pub struct Mcp {
     pub(crate) cache: Option<CacheHint>,
     /// The command agents run, overriding the detected one.
     pub(crate) command: Option<String>,
+    /// Whether tools take hints from their commands.
+    pub(crate) command_hints: bool,
     /// Tool discovery.
     pub(crate) discovery: Discovery,
     /// Whether the group is exposed.
@@ -110,6 +116,7 @@ impl Mcp {
             include: Vec::new(),
             instructions: None,
             name: None,
+            command_hints: false,
             serve_bare: false,
             stateless: true,
             title: None,
@@ -171,6 +178,27 @@ impl Mcp {
     #[must_use]
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
+        self
+    }
+
+    /// Gives each tool the hints its command declares: `readOnlyHint: false` and
+    /// `destructiveHint: true` for a [`Command::destructive`](crate::Command::destructive)
+    /// command, and `readOnlyHint: true` for a [`Command::read_only`](crate::Command::read_only)
+    /// one. Hints set with [`Tool::annotations`] win, and other commands get none: a command
+    /// that is not destructive may still write.
+    ///
+    /// ```
+    /// use incur::{Cli, Command, Mcp};
+    ///
+    /// let cli = Cli::new("tool")
+    ///     .command("balance", Command::new().read_only())
+    ///     .mcp(Mcp::new().command_hints(true));
+    /// ```
+    #[must_use]
+    // Not inlined across crates, which would drop the coverage counters of a one-line builder.
+    #[inline(never)]
+    pub fn command_hints(mut self, enabled: bool) -> Self {
+        self.command_hints = enabled;
         self
     }
 
@@ -570,6 +598,9 @@ pub(crate) fn collect(
 ) -> Result<Vec<ToolEntry>, Error> {
     let mut tools = Vec::new();
     entries(commands, &[], &[], globals, config, &mut tools)?;
+    if settings.command_hints {
+        tools.iter_mut().for_each(command_hints);
+    }
     let matches = |patterns: &[String], name: &str| patterns.iter().any(|p| glob(p, name));
     tools.retain(|tool| {
         !matches(&settings.exclude, &tool.name)
@@ -586,6 +617,21 @@ pub(crate) fn collect(
     }
     tools.sort_by(|a, b| js::locale_compare(&a.name, &b.name));
     Ok(tools)
+}
+
+/// Adds the hints a tool's command declares to its annotations, unless they set them.
+fn command_hints(tool: &mut ToolEntry) {
+    let hints: &[(&str, bool)] = if tool.command.destructive {
+        &[("readOnlyHint", false), ("destructiveHint", true)]
+    } else if tool.command.read_only {
+        &[("readOnlyHint", true)]
+    } else {
+        return;
+    };
+    let annotations = tool.annotations.get_or_insert_with(Map::new);
+    for (key, value) in hints {
+        annotations.entry(*key).or_insert((*value).into());
+    }
 }
 
 /// Resolves the apps tools link to into their URIs.
@@ -1412,6 +1458,7 @@ impl Server<'_> {
                     globals,
                     name: self.name.clone(),
                     request: call.request,
+                    transport: crate::command::Transport::Mcp,
                     vars: context.vars.clone(),
                     version: context.version.clone(),
                 };
@@ -1530,6 +1577,9 @@ impl Server<'_> {
         }
         if let Some(retryable) = error.retryable {
             details.insert("retryable".into(), retryable.into());
+        }
+        if let Some(extra) = &error.details {
+            details.insert("details".into(), (**extra).clone());
         }
         meta.insert("error".into(), details.into());
         json!({

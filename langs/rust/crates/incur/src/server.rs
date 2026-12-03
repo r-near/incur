@@ -412,6 +412,7 @@ impl Cli {
                     globals,
                     name: self.name.clone(),
                     request: Some(request),
+                    transport: crate::command::Transport::Http,
                     vars: self.vars.clone(),
                     version: self.version.clone(),
                 };

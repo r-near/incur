@@ -7,10 +7,13 @@
 use crate::cli::Cli;
 use crate::errors::Error;
 use crate::formatter::Format;
+use serde_json::{Map, Value};
 
 /// Machine-output settings of a [`Cli`].
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Machine {
+    /// The key machine-readable errors are wrapped in.
+    pub(crate) error_envelope: Option<String>,
     /// Whether error output goes to standard error.
     pub(crate) errors_to_stderr: bool,
     /// The format when stdout is not a terminal and no format flag is given.
@@ -21,7 +24,7 @@ pub(crate) struct Machine {
 
 impl Machine {
     /// Gives a usage error the usage exit code, unless it already has one.
-    pub(crate) fn usage(self, mut error: Error) -> Error {
+    pub(crate) fn usage(&self, mut error: Error) -> Error {
         if let Some(code) = self.usage_exit_code {
             error.exit_code.get_or_insert(code);
         }
@@ -29,12 +32,46 @@ impl Machine {
     }
 
     /// The exit code of a usage error.
-    pub(crate) fn usage_code(self) -> i32 {
+    pub(crate) fn usage_code(&self) -> i32 {
         self.usage_exit_code.unwrap_or(1)
+    }
+
+    /// Wraps a machine-readable error in the [`Cli::error_envelope`] key, when one is set.
+    pub(crate) fn envelope(&self, error: Value) -> Value {
+        match &self.error_envelope {
+            Some(key) => {
+                let mut out = Map::new();
+                out.insert(key.clone(), error);
+                Value::Object(out)
+            }
+            None => error,
+        }
     }
 }
 
 impl Cli {
+    /// Wraps machine-readable errors in an object under `key`, such as `{"error": {"code": ...,
+    /// "message": ...}}` for `error_envelope("error")`, so a script can tell an error from data
+    /// by its shape.
+    ///
+    /// It applies to every error incur writes for an agent or with `--format`: failed and
+    /// invalid commands, unknown commands and flags, and built-in errors. Suggested commands sit
+    /// inside the wrapped object, as `cta`. `--full-output`, whose envelope already has an
+    /// `error` key, and the `type: "error"` record of a `--format jsonl` stream do not change.
+    ///
+    /// ```
+    /// use incur::Cli;
+    ///
+    /// let cli = Cli::new("tool").error_envelope("error");
+    /// ```
+    #[must_use]
+    // Not inlined across crates, which would drop the coverage counters of a one-line builder.
+    #[inline(never)]
+    pub fn error_envelope(mut self, key: impl Into<String>) -> Self {
+        self.machine.error_envelope = Some(key.into());
+        self
+    }
+
     /// Writes error output to standard error instead of standard output: error envelopes in every
     /// format (including `--full-output`), terminal error messages, validation errors with their
     /// usage help, and unknown-command suggestions.
@@ -80,8 +117,9 @@ impl Cli {
     /// `--format` nor `--json`, such as [`Format::Json`] for scripts that pipe the output.
     ///
     /// A command's own [`Command::format`](crate::Command::format) still wins; this format wins
-    /// over [`Cli::format`]. It applies to data, error envelopes, `--schema`, and built-in
-    /// results, but not to `--llms`, which stays Markdown. It does not count as an explicit
+    /// over [`Cli::format`]. It applies to data, error envelopes, `--schema`, built-in results,
+    /// and the `--llms` and `--llms-full` manifests, which are Markdown on a terminal. It does
+    /// not count as an explicit
     /// format: handlers see `format_explicit: false`, and streams still write chunk by chunk
     /// only in TOON and JSONL.
     ///

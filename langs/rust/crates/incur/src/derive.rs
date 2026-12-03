@@ -181,6 +181,8 @@ pub struct Meta {
     pub hint: Option<&'static str>,
     /// The output schema.
     pub output: Option<fn() -> Type>,
+    /// Whether the command only reads state.
+    pub read_only: bool,
 }
 
 impl Meta {
@@ -211,6 +213,7 @@ impl Meta {
             destructive: self.destructive || fallback.destructive,
             hint: self.hint.or(fallback.hint),
             output: self.output.or(fallback.output),
+            read_only: self.read_only || fallback.read_only,
         }
     }
 
@@ -361,6 +364,7 @@ pub fn leaf<T: Send + 'static>(
         hint: meta.hint.map(str::to_owned),
         options,
         output: meta.output.map(|output| output()),
+        read_only: meta.read_only,
         ..Command::new()
     };
     command.handler = Some(Arc::new(move |mut input: Invocation| {

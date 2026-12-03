@@ -68,7 +68,8 @@ pub fn derive_schema(input: TokenStream) -> TokenStream {
 ///   them.
 /// - `#[incur(name = "...")]` names the command. Defaults to the kebab-case variant name.
 /// - `#[incur(aliases = ["..."])]` adds alternative command names.
-/// - `#[incur(destructive)]` marks the command as destructive.
+/// - `#[incur(destructive)]` marks the command as destructive, and `#[incur(read_only)]` as
+///   changing nothing.
 /// - `#[incur(hint = "...")]` adds guidance shown after examples.
 /// - `#[incur(output = Type)]` sets the output schema from a `Schema` type.
 /// - `#[incur(middleware = path)]`, repeatable, adds command middleware, which runs after CLI,

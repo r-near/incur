@@ -38,7 +38,7 @@ pub use body::Body;
 pub use cli::{BannerMode, Cli, Config, Io};
 pub use command::{
     Command, Context, HandlerOutput, Input, IntoOutcome, MaybeFuture, MiddlewareContext, Next,
-    Outcome, OutputPolicy, Result, Vars, marker, ok, stream,
+    Outcome, OutputPolicy, Result, Transport, Vars, marker, ok, stream,
 };
 pub use derive::Parser;
 pub use elicit::{Action, Elicit, Elicited};

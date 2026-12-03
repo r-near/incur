@@ -231,8 +231,10 @@ impl Cli {
 
     /// Adds details to the JSON manifest (`--llms --format json` and `--llms-full --format
     /// json`): a `cli` object with the CLI's name, description, and version, and a `groups` map
-    /// from each command group's path to its description. `--llms-full` also gives each command
-    /// its `aliases`, its `hint`, and `destructive: true` when it is destructive.
+    /// from each command group's path to its description. `--llms` also gives each command the
+    /// JSON Schemas of its arguments and options, under `schema.args` and `schema.options`, and
+    /// `--llms-full` gives each command its `aliases`, its `hint`, and `destructive: true` when
+    /// it is destructive.
     ///
     /// The Markdown manifest does not change.
     ///

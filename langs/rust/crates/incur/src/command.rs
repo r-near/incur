@@ -79,6 +79,19 @@ fn deserialize<T: DeserializeOwned>(value: &Value) -> Result<T, Error> {
     serde_json::from_value(value.clone()).map_err(Error::from)
 }
 
+/// What a command runs through.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum Transport {
+    /// The command line.
+    Cli,
+    /// An HTTP request to [`Cli::fetch`](crate::Cli::fetch).
+    Http,
+    /// An MCP tool call. Over stdio (`--mcp`), standard input and output carry JSON-RPC, so
+    /// the command must not read or write them; over HTTP, the context has the `request`.
+    Mcp,
+}
+
 /// The context a command handler receives.
 #[derive(Debug)]
 pub struct Context<A = (), O = (), E = ()> {
@@ -105,6 +118,8 @@ pub struct Context<A = (), O = (), E = ()> {
     /// The HTTP request, when the command runs through [`Cli::fetch`](crate::Cli::fetch) or MCP
     /// over HTTP. Its body has already been read into the arguments and options.
     pub request: Option<Arc<http::request::Parts>>,
+    /// What the command runs through: the command line, HTTP, or MCP.
+    pub transport: Transport,
     /// Variables set by middleware.
     pub vars: Vars,
     /// The CLI version.
@@ -441,6 +456,8 @@ pub(crate) struct Invocation {
     pub(crate) options: Value,
     /// The HTTP request.
     pub(crate) request: Option<Arc<http::request::Parts>>,
+    /// What the command runs through.
+    pub(crate) transport: Transport,
     /// Variables.
     pub(crate) vars: Vars,
     /// CLI version.
@@ -462,6 +479,7 @@ impl Invocation {
             name: self.name,
             options,
             request: self.request,
+            transport: self.transport,
             vars: self.vars,
             version: self.version,
         }
@@ -493,6 +511,8 @@ pub struct Command {
     pub(crate) args: Option<Type>,
     /// Whether the command changes or deletes state.
     pub(crate) destructive: bool,
+    /// Whether the command only reads state.
+    pub(crate) read_only: bool,
     /// Description.
     pub(crate) description: Option<String>,
     /// Environment schema.
@@ -609,10 +629,21 @@ impl Command {
         self
     }
 
-    /// Marks the command as destructive in generated agent skills.
+    /// Marks the command as destructive in generated agent skills. With
+    /// [`Mcp::command_hints`](crate::Mcp::command_hints), its MCP tool is marked destructive too.
     #[must_use]
     pub fn destructive(mut self) -> Self {
         self.destructive = true;
+        self
+    }
+
+    /// Marks the command as changing nothing. With
+    /// [`Mcp::command_hints`](crate::Mcp::command_hints), its MCP tool gets `readOnlyHint: true`,
+    /// so the default [`Discovery::Progressive`](crate::mcp::Discovery::Progressive) server
+    /// runs it through `call_read_tool`. A command marked destructive too counts as destructive.
+    #[must_use]
+    pub fn read_only(mut self) -> Self {
+        self.read_only = true;
         self
     }
 
@@ -712,6 +743,8 @@ pub struct MiddlewareContext {
     /// The HTTP request, when the command runs through [`Cli::fetch`](crate::Cli::fetch) or MCP
     /// over HTTP.
     pub request: Option<Arc<http::request::Parts>>,
+    /// What the command runs through: the command line, HTTP, or MCP.
+    pub transport: Transport,
     /// Variables for downstream middleware and handlers.
     pub vars: Vars,
     /// The CLI version.

@@ -185,6 +185,7 @@ fn terminal(
                         name: c.name,
                         options: parsed.options,
                         request: c.request,
+                        transport: c.transport,
                         vars: c.vars,
                         version: c.version,
                     })

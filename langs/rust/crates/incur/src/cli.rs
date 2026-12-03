@@ -1451,16 +1451,34 @@ pub(crate) fn skill_commands(
     out
 }
 
+/// How much of each command a JSON manifest shows.
+#[derive(Clone, Copy)]
+enum Depth {
+    /// Names and descriptions, for `--llms`.
+    Names,
+    /// Names, descriptions, and argument and option schemas, for `--llms` with
+    /// [`Cli::manifest_details`].
+    Inputs,
+    /// Every schema and the examples, for `--llms-full`, with the command details when
+    /// [`Cli::manifest_details`] is on.
+    Full {
+        /// Whether to add aliases, hints, and the destructive flag.
+        details: bool,
+    },
+}
+
 /// Builds a JSON manifest entry for a command.
-fn manifest_entry(path: &str, command: &Command, full: bool, details: bool) -> Value {
+fn manifest_entry(path: &str, command: &Command, depth: Depth) -> Value {
     let mut out = Map::new();
     out.insert("name".into(), path.into());
     if let Some(description) = command.description.as_ref().filter(|d| !d.is_empty()) {
         out.insert("description".into(), description.clone().into());
     }
-    if !full {
-        return Value::Object(out);
-    }
+    let (inputs, details) = match depth {
+        Depth::Names => return Value::Object(out),
+        Depth::Inputs => (true, false),
+        Depth::Full { details } => (false, details),
+    };
     let mut schema = Map::new();
     for (key, ty) in [
         ("args", &command.args),
@@ -1468,12 +1486,18 @@ fn manifest_entry(path: &str, command: &Command, full: bool, details: bool) -> V
         ("options", &command.options),
         ("output", &command.output),
     ] {
-        if let Some(ty) = ty {
+        if let Some(ty) = ty
+            .as_ref()
+            .filter(|_| !inputs || key == "args" || key == "options")
+        {
             schema.insert(key.into(), schema::json_schema(ty));
         }
     }
     if !schema.is_empty() {
         out.insert("schema".into(), Value::Object(schema));
+    }
+    if inputs {
+        return Value::Object(out);
     }
     if !command.examples.is_empty() {
         let examples = prefixed_examples(&command.examples, path)
@@ -1499,8 +1523,7 @@ fn manifest_entry(path: &str, command: &Command, full: bool, details: bool) -> V
 fn manifest_commands(
     commands: &IndexMap<String, Entry>,
     prefix: &[String],
-    full: bool,
-    details: bool,
+    depth: Depth,
 ) -> Vec<Value> {
     let mut out = Vec::new();
     for (name, entry) in commands {
@@ -1509,7 +1532,7 @@ fn manifest_commands(
         let joined = path.join(" ");
         match entry {
             Entry::Alias(_) => {}
-            Entry::Command(command) => out.push(manifest_entry(&joined, command, full, details)),
+            Entry::Command(command) => out.push(manifest_entry(&joined, command, depth)),
             Entry::Fetch(gateway) => {
                 let mut entry = Map::new();
                 entry.insert("name".into(), joined.into());
@@ -1520,9 +1543,9 @@ fn manifest_commands(
             }
             Entry::Group(group) => {
                 if let Some(root) = &group.root {
-                    out.push(manifest_entry(&joined, root, full, details));
+                    out.push(manifest_entry(&joined, root, depth));
                 }
-                out.extend(manifest_commands(&group.commands, &path, full, details));
+                out.extend(manifest_commands(&group.commands, &path, depth));
             }
         }
     }
@@ -1762,7 +1785,7 @@ impl Run<'_, '_> {
             self.human_failure(error, None, true, None);
             1
         } else {
-            let text = formatter::format(&error.to_value(), format);
+            let text = formatter::format(&self.cli.machine.envelope(error.to_value()), format);
             self.error_line(&text);
             1
         };
@@ -2431,7 +2454,9 @@ impl Run<'_, '_> {
         if prefix.is_empty() {
             root = self.root;
         }
-        let markdown = !flags.format_explicit || flags.format == Format::Md;
+        // The piped format applies to manifests too.
+        let piped = cli.machine.piped_format.is_some() && !self.io.tty;
+        let markdown = (!flags.format_explicit && !piped) || flags.format == Format::Md;
         // Markdown manifests show `sync.command` (e.g. `bunx @scope/cli`) in place of the name.
         let shown = cli.sync.command.as_deref().unwrap_or(&cli.name);
         let scoped = if prefix.is_empty() {
@@ -2450,11 +2475,18 @@ impl Run<'_, '_> {
             self.writeln(&text);
             return;
         }
-        let full = flags.llms_full;
-        let details = full && cli.hooks.manifest_details;
-        let mut entries = manifest_commands(commands, &prefix, full, details);
+        let depth = if flags.llms_full {
+            Depth::Full {
+                details: cli.hooks.manifest_details,
+            }
+        } else if cli.hooks.manifest_details {
+            Depth::Inputs
+        } else {
+            Depth::Names
+        };
+        let mut entries = manifest_commands(commands, &prefix, depth);
         if let Some(root) = root.filter(|_| !prefix.is_empty()) {
-            entries.push(manifest_entry(&prefix.join(" "), root, full, details));
+            entries.push(manifest_entry(&prefix.join(" "), root, depth));
         }
         entries.sort_by(|a, b| {
             js::locale_compare(
@@ -2616,7 +2648,8 @@ impl Run<'_, '_> {
                 value.insert("code".into(), error.code.into());
                 value.insert("message".into(), error.message.into());
                 value.insert("cta".into(), cta.to_value());
-                self.error_line(&formatter::format(&Value::Object(value), flags.format));
+                let value = self.cli.machine.envelope(Value::Object(value));
+                self.error_line(&formatter::format(&value, flags.format));
             }
             self.exit = self.cli.machine.usage_code();
             return;
@@ -2694,10 +2727,8 @@ impl Run<'_, '_> {
         let mut value = Map::new();
         value.insert("code".into(), code.into());
         value.insert("message".into(), error.message.clone().into());
-        self.error_line(&formatter::format(
-            &Value::Object(value),
-            Self::action_format(flags),
-        ));
+        let value = self.cli.machine.envelope(Value::Object(value));
+        self.error_line(&formatter::format(&value, Self::action_format(flags)));
         self.exit = 1;
     }
 
@@ -3472,7 +3503,15 @@ impl Run<'_, '_> {
             self.emit(!ok, &formatter::format(&Value::Object(envelope), format));
             return;
         }
+        let wrap = |value: Value| {
+            if ok {
+                value
+            } else {
+                self.cli.machine.envelope(value)
+            }
+        };
         let Some(cta) = cta else {
+            let body = body.map(wrap);
             let text = fmt(body.as_ref());
             if !text.is_empty() {
                 let text = Self::truncate(flags, &text).0;
@@ -3494,7 +3533,7 @@ impl Run<'_, '_> {
                 Value::Object(map)
             }
         };
-        let text = Self::truncate(flags, &formatter::format(&payload, format)).0;
+        let text = Self::truncate(flags, &formatter::format(&wrap(payload), format)).0;
         self.emit(!ok, &text);
     }
 
@@ -3708,6 +3747,7 @@ impl Run<'_, '_> {
             globals,
             name: cli.name.clone(),
             request: None,
+            transport: crate::command::Transport::Cli,
             vars: cli.vars.clone(),
             version: cli.version.clone(),
         };
@@ -3807,6 +3847,7 @@ impl Run<'_, '_> {
             globals,
             name: cli.name.clone(),
             request: None,
+            transport: crate::command::Transport::Cli,
             vars: cli.vars.clone(),
             version: cli.version.clone(),
         };
@@ -4029,6 +4070,7 @@ fn error_from_value(value: &Value) -> Error {
     let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
     Error {
         code: text("code").unwrap_or_default(),
+        details: value.get("details").cloned().map(Box::new),
         hint: text("hint"),
         message: text("message").unwrap_or_default(),
         ..Error::default()
