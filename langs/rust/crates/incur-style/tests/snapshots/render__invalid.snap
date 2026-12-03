@@ -13,6 +13,8 @@ expression: "plain(&cli, &[\"deploy\", \"x\", \"--replicas\", \"many\"])"
 
     SHIP_TOKEN=... ship deploy <target> --canary <canary> | tee log
 
+  aliases: d
+
   EXAMPLES
 
     # Deploy to prod
@@ -22,9 +24,10 @@ expression: "plain(&cli, &[\"deploy\", \"x\", \"--replicas\", \"many\"])"
 
   ARGUMENTS
 
-    target string   Where to deploy
-    build string    A build to deploy instead of the latest (optional)
-    note string     (optional)
+    target string         Where to deploy
+    build string          A build to deploy instead of the latest
+                          (optional)
+    release-note string   (optional)
 
   FLAGS
 
@@ -38,6 +41,7 @@ expression: "plain(&cli, &[\"deploy\", \"x\", \"--replicas\", \"many\"])"
 
   GLOBAL FLAGS
 
+    --profile string                   Profile to use
     --filter-output keys               Filter output by key paths (e.g.
                                        foo,bar.baz,a[0,3])
     --format toon|json|yaml|md|jsonl   Output format

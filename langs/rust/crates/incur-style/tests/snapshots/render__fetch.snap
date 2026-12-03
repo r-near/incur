@@ -11,7 +11,8 @@ expression: "plain(&cli, &[\"api\", \"--help\"])"
 
   ARGUMENTS
 
-    path string   Path segments are joined into the request URL path.
+    path string            Path segments are joined into the request URL
+                           path.
 
   FLAGS
 

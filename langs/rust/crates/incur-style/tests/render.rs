@@ -53,7 +53,8 @@ struct Args {
     target: String,
     /// A build to deploy instead of the latest
     build: Option<String>,
-    note: Option<String>,
+    #[serde(rename = "releaseNote")]
+    release_note: Option<String>,
 }
 
 #[derive(Deserialize, Schema)]
@@ -209,7 +210,7 @@ fn width_follows_the_terminal_within_bounds() {
         &[("NO_COLOR", "1"), ("COLUMNS", "200")],
     );
     assert!(
-        wide.contains("    build string    A build to deploy instead of\n                    the latest (optional)\n"),
+        wide.contains("    build string          A build to deploy\n                          instead of the latest\n                          (optional)\n"),
         "{wide}"
     );
     // Code lines never wrap, and the width is at least 40.
@@ -235,9 +236,12 @@ fn default_theme_colors() {
     let cli = tool().styled(Theme::default());
     let help = color(&cli, &["deploy", "--help"]);
     assert!(help.contains("\x1b[1;38;5;212mUSAGE\x1b[0m"), "{help}");
-    // Usage lines sit on the block background, which spans keep after their own colors.
+    // Usage lines sit on the block background, which spans keep after their own colors. The
+    // program and the command words have their own colors.
     assert!(
-        help.contains("\x1b[1;38;5;141;48;5;236mship deploy\x1b[0m"),
+        help.contains(
+            "\x1b[1;38;5;141;48;5;236m ship\x1b[0m\x1b[1;38;5;212;48;5;236m deploy <target>\x1b[0m"
+        ),
         "{help}"
     );
     assert!(help.contains("\x1b[48;5;236m  \x1b[0m"), "{help}");
@@ -269,7 +273,11 @@ fn monochrome_and_accent() {
     let accented = tool().styled(Theme::default().accent(Color::Fixed(39)));
     let help = color(&accented, &["--help"]);
     assert!(help.contains("\x1b[1;38;5;39mUSAGE\x1b[0m"), "{help}");
-    assert!(help.contains("\x1b[1;38;5;39mdeploy\x1b[0m"), "{help}");
+    // Command lists show each command's usage, with the optional parts dimmed.
+    assert!(
+        help.contains("\x1b[1;38;5;39mdeploy <target>\x1b[0m\x1b[38;5;245m [build] [release-note] [--flags]\x1b[0m"),
+        "{help}"
+    );
     let error = color(&accented, &["nope"]);
     assert!(error.contains("48;5;39m ERROR "), "{error}");
 }
@@ -320,4 +328,153 @@ fn ship_example_renders() {
     let ran = serve(&cli, &["deploy", "prod", "--json"], &[]);
     assert!(ran.contains("\"target\": \"prod\""), "{ran}");
     assert!(serve(&cli, &["pr", "merge", "--json"], &[]).contains("merged"));
+}
+
+#[test]
+fn fang_colors_follow_the_color_depth() {
+    let cli = tool().styled(Theme::fang());
+    let help = serve(
+        &cli,
+        &["deploy", "--help"],
+        &[("COLUMNS", "72"), ("COLORTERM", "truecolor")],
+    );
+    assert!(
+        help.contains("\x1b[1;38;2;107;80;255mUSAGE\x1b[0m"),
+        "{help}"
+    );
+    assert!(
+        help.contains("\x1b[38;2;114;114;255;48;2;47;46;54m ship\x1b[0m\x1b[38;2;255;121;208;48;2;47;46;54m deploy <target>\x1b[0m"),
+        "{help}"
+    );
+    // Without `TERM`, color is 24-bit.
+    assert_eq!(
+        serve(&cli, &["deploy", "--help"], &[("COLUMNS", "72")]),
+        help
+    );
+    let indexed = serve(
+        &cli,
+        &["deploy", "--help"],
+        &[("COLUMNS", "72"), ("TERM", "xterm-256color")],
+    );
+    assert!(indexed.contains("\x1b[1;38;5;63mUSAGE\x1b[0m"), "{indexed}");
+    assert!(!indexed.contains("38;2;"), "{indexed}");
+    let ansi = serve(
+        &cli,
+        &["deploy", "--help"],
+        &[("COLUMNS", "72"), ("TERM", "xterm")],
+    );
+    assert!(ansi.contains("\x1b[1;94mUSAGE\x1b[0m"), "{ansi}");
+    assert!(!ansi.contains("38;5;"), "{ansi}");
+    let error = serve(&cli, &["rollback"], &[("TERM", "xterm")]);
+    assert!(error.contains("\x1b[1;97;101m ERROR \x1b[0m"), "{error}");
+    // Indexed colors become ANSI ones too.
+    let indexed = tool().styled(Theme::default());
+    let ansi = serve(
+        &indexed,
+        &["deploy", "--help"],
+        &[("COLUMNS", "72"), ("TERM", "xterm")],
+    );
+    assert!(ansi.contains("\x1b[1;95mUSAGE\x1b[0m"), "{ansi}");
+    assert!(!ansi.contains("38;5;"), "{ansi}");
+    let light = tool().styled(Theme::fang_light());
+    let help = serve(&light, &["--help"], &[("COLUMNS", "72")]);
+    assert!(
+        help.contains("\x1b[38;2;0;164;255;48;2;241;239;239mship\x1b[0m"),
+        "{help}"
+    );
+}
+
+#[test]
+fn blocks_are_padded_and_cut_to_fit() {
+    let cli = tool().styled(Theme::default());
+    let help = serve(&cli, &["deploy", "--help"], &[("COLUMNS", "40")]);
+    let lines = help.lines().collect::<Vec<_>>();
+    let usage = lines
+        .iter()
+        .position(|line| line.contains("USAGE"))
+        .unwrap();
+    // A blank row on the block background above and below the usage line.
+    assert!(lines[usage + 2].starts_with("  \x1b[48;5;236m "), "{help}");
+    assert!(!lines[usage + 2].contains("ship"), "{help}");
+    assert!(lines[usage + 3].contains("ship"), "{help}");
+    assert_eq!(lines[usage + 4], lines[usage + 2], "{help}");
+    // Lines too long for the block end in an ellipsis, and the help fits the width.
+    assert!(help.contains("\u{2026}"), "{help}");
+    for line in &lines {
+        assert!(visible(line) <= 40, "{line:?}");
+    }
+}
+
+/// Returns the width of a line without its escape codes.
+fn visible(line: &str) -> usize {
+    let mut width = 0;
+    let mut escape = false;
+    for c in line.chars() {
+        match c {
+            '\x1b' => escape = true,
+            'm' if escape => escape = false,
+            _ if !escape => width += 1,
+            _ => {}
+        }
+    }
+    width
+}
+
+#[test]
+fn usage_errors_say_how_to_get_help() {
+    let cli = tool().styled(Theme::default());
+    let error = plain(&cli, &["deploy", "x", "--bogus"]);
+    assert!(
+        error.contains("\n  Try ship deploy --help for usage.\n"),
+        "{error}"
+    );
+    // Errors from a handler do not.
+    assert!(!plain(&cli, &["rollback"]).contains("Try "));
+}
+
+#[test]
+fn error_codes_can_have_their_own_badge() {
+    let amber = Style::new().fg(Color::Ansi(0)).bg(Color::Ansi(3));
+    let cli = tool().styled(Styled::default().badge("NO_PREVIOUS_BUILD", "NOTHING YET", amber));
+    let error = color(&cli, &["rollback"]);
+    assert!(
+        error.contains("\x1b[30;43m NOTHING YET \x1b[0m\n"),
+        "{error}"
+    );
+    assert!(!error.contains("ERROR"), "{error}");
+    assert!(color(&cli, &["check"]).contains(" ERROR "));
+}
+
+#[derive(Deserialize, Schema)]
+enum Speed {
+    Fast,
+    Slow,
+}
+
+#[derive(Deserialize, Schema)]
+#[expect(dead_code, reason = "Only the schema matters.")]
+struct Labeled {
+    #[serde(rename = "buildId")]
+    build_id: String,
+    dry_run: Option<String>,
+    speed: Option<Speed>,
+}
+
+#[test]
+fn argument_names_are_kebab_case() {
+    let cli = Cli::new("ship")
+        .update(false)
+        .sync(false)
+        .command("go", Command::new().run(|_: Context<Labeled>| json!({})))
+        .styled(Theme::default());
+    let help = plain(&cli, &["go", "--help"]);
+    // The values of an enum are left alone.
+    assert!(
+        help.contains("ship go <build-id> [dry-run] [Fast|Slow]"),
+        "{help}"
+    );
+    assert!(help.contains("    build-id string"), "{help}");
+    // So are the problems after a validation error.
+    let missing = plain(&cli, &["go"]);
+    assert!(missing.contains("    missing <build-id>\n"), "{missing}");
 }

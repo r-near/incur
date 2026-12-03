@@ -13,14 +13,15 @@ expression: "plain(&cli, &[\"--help\"])"
 
   COMMANDS
 
-    api           The API
-    builds        Builds
+    api                The API
+    builds <command>   Builds
     check
-    deploy        Deploy a build
-    pr            Pull requests
+    deploy <target> [build] [release-note] [--flags]
+                       Deploy a build
+    pr <command>       Pull requests
     rollback
-    completions   Generate shell completion script
-    mcp           Register as MCP server (add, doctor)
+    completions        Generate shell completion script
+    mcp <command>      Register as MCP server (add, doctor)
 
   GLOBAL FLAGS
 

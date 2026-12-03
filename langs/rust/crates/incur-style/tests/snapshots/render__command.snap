@@ -20,9 +20,10 @@ expression: "plain(&cli, &[\"deploy\", \"--help\"])"
 
   ARGUMENTS
 
-    target string   Where to deploy
-    build string    A build to deploy instead of the latest (optional)
-    note string     (optional)
+    target string         Where to deploy
+    build string          A build to deploy instead of the latest
+                          (optional)
+    release-note string   (optional)
 
   FLAGS
 
