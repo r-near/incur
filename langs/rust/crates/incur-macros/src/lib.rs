@@ -59,8 +59,11 @@ pub fn derive_schema(input: TokenStream) -> TokenStream {
 /// - `#[incur(aliases = ["..."])]` adds alternative binary names.
 /// - `#[incur(middleware = path)]`, repeatable, runs middleware around every command of an
 ///   enum, or around a struct's command.
+/// - `#[incur(example = "args")]` or `#[incur(example(command = "args", description = "..."))]`,
+///   repeatable, adds an example to an enum's group help: the arguments after the group's
+///   name, such as `"send bob.near 1"`.
 /// - On a struct, the command attributes below describe its command, as on variants. An enum
-///   is a command group, so they are compile errors there.
+///   is a command group, so they are compile errors there, except `middleware` and `example`.
 ///
 /// Command attributes, on variants:
 ///

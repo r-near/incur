@@ -61,6 +61,8 @@ pub(crate) struct Group {
     pub(crate) commands: IndexMap<String, Entry>,
     /// Description.
     pub(crate) description: Option<String>,
+    /// Examples, as the arguments after the group's path.
+    pub(crate) examples: Vec<Example>,
     /// Commands generated on first use: an OpenAPI document or a remote MCP server.
     pub(crate) generated: Option<Arc<dyn Generate>>,
     /// Whether MCP clients see the group.
@@ -78,6 +80,7 @@ impl Default for Group {
         Self {
             commands: IndexMap::new(),
             description: None,
+            examples: Vec::new(),
             generated: None,
             mcp: true,
             middleware: Vec::new(),
@@ -253,6 +256,8 @@ pub struct Cli {
     pub(crate) description: Option<String>,
     /// CLI-level environment schema.
     pub(crate) env: Option<Type>,
+    /// Examples for root or group help, as the arguments after the CLI's path.
+    pub(crate) examples: Vec<Example>,
     /// Machine-output settings: error stream, usage exit code, and piped format.
     pub(crate) machine: crate::machine::Machine,
     /// Default output format.
@@ -318,6 +323,7 @@ impl Cli {
             config: None,
             description: None,
             env: None,
+            examples: Vec::new(),
             machine: crate::machine::Machine::default(),
             format: None,
             globals: None,
@@ -394,6 +400,25 @@ impl Cli {
     #[must_use]
     pub fn description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
+        self
+    }
+
+    /// Adds an example to root help, or to the group's help once mounted with
+    /// [`Cli::group`]: the arguments after the CLI's path, such as `send bob.near 1.5`, and an
+    /// optional description. Help for a CLI with a root command shows that command's examples
+    /// instead.
+    ///
+    /// ```
+    /// use incur::Cli;
+    ///
+    /// let cli = Cli::new("near").example("send bob.near 1.5", Some("Send 1.5 NEAR"));
+    /// ```
+    #[must_use]
+    pub fn example(mut self, command: impl Into<String>, description: Option<&str>) -> Self {
+        self.examples.push(Example {
+            command: command.into(),
+            description: description.map(str::to_owned),
+        });
         self
     }
 
@@ -477,6 +502,7 @@ impl Cli {
             root => Entry::Group(Group {
                 commands: cli.commands,
                 description: cli.description,
+                examples: cli.examples,
                 generated: None,
                 mcp: cli.mcp.enabled,
                 middleware: cli.middleware,
@@ -796,12 +822,14 @@ impl Cli {
             commands: Arc::new(self.commands.clone()),
             display_name,
             exit: 0,
+            failed: None,
             human: false,
             io,
             notice: None,
             root: root.as_ref(),
             shadowed: Vec::new(),
             start: Instant::now(),
+            usage: false,
         };
         run.serve(argv).await;
         run.exit
@@ -1022,6 +1050,8 @@ pub(crate) enum Resolved<'a> {
         commands: &'a IndexMap<String, Entry>,
         /// Description.
         description: Option<&'a str>,
+        /// Examples.
+        examples: &'a [Example],
         /// The group path.
         path: String,
     },
@@ -1082,6 +1112,7 @@ pub(crate) fn resolve<'a>(
             return Resolved::Help {
                 commands: &group.commands,
                 description: group.description.as_deref(),
+                examples: &group.examples,
                 path: path.join(" "),
             };
         };
@@ -1610,6 +1641,8 @@ struct Run<'a, 'b> {
     display_name: String,
     /// The exit code.
     exit: i32,
+    /// The error [`Run::write_failure`] is writing, which the error renderer gets whole.
+    failed: Option<Error>,
     /// Whether output is for a human: stdout is a terminal and no format is passed.
     human: bool,
     /// Process I/O.
@@ -1622,6 +1655,8 @@ struct Run<'a, 'b> {
     shadowed: Vec<&'static str>,
     /// When the invocation started.
     start: Instant,
+    /// Whether the error being reported came from reading the invocation.
+    usage: bool,
 }
 
 /// Output settings resolved for a command.
@@ -1664,7 +1699,7 @@ impl Run<'_, '_> {
         match self.cli.hooks.help.as_ref().filter(|_| self.human) {
             Some(render) => {
                 let mut help = help.clone();
-                help.terminal = help::Terminal::from_env(self.io.env);
+                help.terminal = self.terminal(help.problems.is_some());
                 render(&help)
             }
             None => help.render(),
@@ -1697,15 +1732,21 @@ impl Run<'_, '_> {
         cta: Option<&FormattedCtaBlock>,
         human: bool,
         command: Option<&str>,
+        exit: i32,
+        usage: bool,
     ) {
         if let Some(render) = self.cli.hooks.error.clone().filter(|_| human) {
             let root = command.is_some_and(|path| path == self.cli.name);
             let failure = crate::hooks::Failure {
                 command: command.map(|path| if root { "" } else { path }.to_owned()),
                 error: error.clone(),
+                exit_code: exit,
                 program: self.cli.name.clone(),
-                suggestions: cta.map(crate::hooks::suggestions),
-                terminal: help::Terminal::from_env(self.io.env),
+                suggestions: cta
+                    .map(crate::hooks::suggestions)
+                    .filter(|suggestions| !suggestions.commands.is_empty()),
+                terminal: self.terminal(true),
+                usage,
             };
             self.error_line(&render(&failure));
             return;
@@ -1750,6 +1791,17 @@ impl Run<'_, '_> {
         }
     }
 
+    /// Returns the terminal a renderer writes to: error output when `errors` is set, which
+    /// allows color only when standard error is a terminal too with
+    /// [`Cli::errors_to_stderr`].
+    fn terminal(&self, errors: bool) -> help::Terminal {
+        let mut terminal = help::Terminal::from_env(self.io.env);
+        if errors && self.cli.machine.errors_to_stderr {
+            terminal.color &= std::io::IsTerminal::is_terminal(&std::io::stderr());
+        }
+        terminal
+    }
+
     /// Returns the config flag name.
     fn config_flag(&self) -> Option<&str> {
         self.cli.config.as_ref().and_then(|c| c.flag.as_deref())
@@ -1782,7 +1834,12 @@ impl Run<'_, '_> {
     /// Reports an error before a command resolves. A usage error exits with the usage exit code.
     fn early_error(&mut self, error: &Error, human: bool, format: Format, usage: bool) {
         let code = if human {
-            self.human_failure(error, None, true, None);
+            let exit = if usage {
+                self.cli.machine.usage_code()
+            } else {
+                1
+            };
+            self.human_failure(error, None, true, None, exit, usage);
             1
         } else {
             let text = formatter::format(&self.cli.machine.envelope(error.to_value()), format);
@@ -1966,7 +2023,15 @@ impl Run<'_, '_> {
                             "INVALID_SHELL",
                             format!("Unknown shell '{name}'. Supported: bash, fish, nushell, zsh"),
                         );
-                        self.human_failure(&error, None, self.human, Some("completions"));
+                        let exit = cli.machine.usage_code();
+                        self.human_failure(
+                            &error,
+                            None,
+                            self.human,
+                            Some("completions"),
+                            exit,
+                            true,
+                        );
                         self.exit = cli.machine.usage_code();
                     }
                 }
@@ -2034,6 +2099,7 @@ impl Run<'_, '_> {
                         aliases: &cli.aliases,
                         commands: Some(&entries),
                         description: cli.description.as_deref(),
+                        examples: (!cli.examples.is_empty()).then_some(cli.examples.as_slice()),
                         root: true,
                         version: cli.version.as_deref(),
                         ..self.help_options()
@@ -2202,6 +2268,7 @@ impl Run<'_, '_> {
             Resolved::Help {
                 commands,
                 description,
+                examples,
                 path,
             } => {
                 let entries = help_entries(commands);
@@ -2210,6 +2277,7 @@ impl Run<'_, '_> {
                     &help::Options {
                         commands: Some(&entries),
                         description,
+                        examples: (!examples.is_empty()).then_some(examples),
                         hide_skills: false,
                         hide_update: false,
                         ..self.help_options()
@@ -2279,6 +2347,7 @@ impl Run<'_, '_> {
                 path,
                 description,
                 commands,
+                examples,
             } => {
                 let entries = help_entries(commands);
                 self.group_help(
@@ -2286,6 +2355,7 @@ impl Run<'_, '_> {
                     &help::Options {
                         commands: Some(&entries),
                         description: *description,
+                        examples: (!examples.is_empty()).then_some(*examples),
                         ..self.help_options()
                     },
                 )
@@ -2309,6 +2379,7 @@ impl Run<'_, '_> {
                             aliases: &cli.aliases,
                             commands: Some(&entries),
                             description: cli.description.as_deref(),
+                            examples: (!cli.examples.is_empty()).then_some(cli.examples.as_slice()),
                             root: true,
                             version: cli.version.as_deref(),
                             ..self.help_options()
@@ -2364,6 +2435,7 @@ impl Run<'_, '_> {
                 path,
                 description,
                 commands,
+                examples,
             } => {
                 let entries = help_entries(commands);
                 let text = self.group_help(
@@ -2371,6 +2443,7 @@ impl Run<'_, '_> {
                     &help::Options {
                         commands: Some(&entries),
                         description: *description,
+                        examples: (!examples.is_empty()).then_some(*examples),
                         hide_skills: false,
                         ..self.help_options()
                     },
@@ -2642,7 +2715,8 @@ impl Run<'_, '_> {
             };
             let error = Error::new("COMMAND_NOT_FOUND", message);
             if human {
-                self.human_failure(&error, Some(&cta), true, Some(builtin));
+                let exit = self.cli.machine.usage_code();
+                self.human_failure(&error, Some(&cta), true, Some(builtin), exit, true);
             } else {
                 let mut value = Map::new();
                 value.insert("code".into(), error.code.into());
@@ -3394,7 +3468,8 @@ impl Run<'_, '_> {
         if output.human && !output.flags.full_output {
             let merged = FormattedCtaBlock::merge(Some(cta), self.notice.clone());
             let group = (!path.is_empty()).then_some(path);
-            self.human_failure(&failure, merged.as_ref(), true, group);
+            let exit = cli.machine.usage_code();
+            self.human_failure(&failure, merged.as_ref(), true, group, exit, true);
         } else {
             self.write_output(output, false, Some(failure.to_value()), error, Some(&cta));
         }
@@ -3455,8 +3530,12 @@ impl Run<'_, '_> {
             return;
         }
         if output.human && !flags.full_output {
-            if let (false, Some(error)) = (ok, &body) {
-                self.human_failure(&error_from_value(error), cta, true, Some(command));
+            if !ok && body.is_some() {
+                // Every failure reaches here through `write_failure`, which sets the error.
+                let error = self.failed.take().unwrap_or_default();
+                let usage = std::mem::take(&mut self.usage);
+                let exit = error.exit_code.unwrap_or(1);
+                self.human_failure(&error, cta, true, Some(command), exit, usage);
                 return;
             }
             if let Some(data) = body
@@ -3540,7 +3619,10 @@ impl Run<'_, '_> {
     /// Writes a failure and sets the exit code.
     fn write_failure(&mut self, output: &Output<'_>, error: &Error, command: &str) {
         let cta = FormattedCtaBlock::new(&self.display_name, error.cta.as_deref());
+        self.failed = Some(error.clone());
         self.write_output(output, false, Some(error.to_value()), command, cta.as_ref());
+        self.failed = None;
+        self.usage = false;
         self.exit = error.exit_code.unwrap_or(1);
     }
 
@@ -3732,6 +3814,7 @@ impl Run<'_, '_> {
             Ok(env) => env,
             Err(error) => {
                 let error = cli.machine.usage(error);
+                self.usage = true;
                 self.report(Executed::Error(error), Some(command), path, output)
                     .await;
                 return;
@@ -3790,6 +3873,8 @@ impl Run<'_, '_> {
             Ok((parsed, env))
         })
         .map_err(|error| cli.machine.usage(error));
+        // Middleware may replace a parse error with its own, which is not a usage error.
+        let parse_error = parsed.as_ref().err().cloned();
         let executed = if canceled {
             let error = Error::new("CANCELED", "Canceled.")
                 .exit_code(cli.hooks.cancel_exit_code.unwrap_or(130));
@@ -3804,6 +3889,7 @@ impl Run<'_, '_> {
             )
             .await
         };
+        self.usage = matches!((&executed, &parse_error), (Executed::Error(error), Some(parsed)) if error == parsed);
         self.report(executed, Some(command), path, output).await;
     }
 
@@ -3847,6 +3933,7 @@ impl Run<'_, '_> {
         let env = match execute::parse_env(cli.env.as_ref(), self.io.env) {
             Ok(env) => env,
             Err(error) => {
+                self.usage = true;
                 self.write_failure(output, &cli.machine.usage(error), path);
                 return;
             }
@@ -3966,21 +4053,33 @@ impl Run<'_, '_> {
         } else {
             format!("{} {path}", cli.name)
         };
-        let mut help = help::Help::command(
-            &name,
-            &help::Options {
-                args: command.args.as_ref(),
-                config_flag: self.config_flag(),
-                description: command.description.as_deref(),
-                env: command.env.as_ref(),
-                env_source: Some(self.io.env),
-                examples: help_examples(command),
-                hint: command.hint.as_deref(),
-                options: command.options.as_ref(),
-                usage: &command.usage,
-                ..help::Options::default()
-            },
-        );
+        // The plain text matches TypeScript, which leaves out the globals and aliases `--help`
+        // shows; a renderer gets the same data as `--help`.
+        let mut help = if self.cli.hooks.help.is_some() && self.human {
+            let root = path == cli.name;
+            let aliases = if root { &cli.aliases } else { &command.aliases };
+            let version = cli.version.as_deref().filter(|_| root);
+            help::Help::command(
+                &name,
+                &self.command_help(command, aliases, version, None, root),
+            )
+        } else {
+            help::Help::command(
+                &name,
+                &help::Options {
+                    args: command.args.as_ref(),
+                    config_flag: self.config_flag(),
+                    description: command.description.as_deref(),
+                    env: command.env.as_ref(),
+                    env_source: Some(self.io.env),
+                    examples: help_examples(command),
+                    hint: command.hint.as_deref(),
+                    options: command.options.as_ref(),
+                    usage: &command.usage,
+                    ..help::Options::default()
+                },
+            )
+        };
         help.problems = Some(problems);
         let text = self.render_help(&help);
         self.error_line(&text);
@@ -4012,9 +4111,10 @@ impl Run<'_, '_> {
                 }
                 run.writeln(&js::stringify(&Value::Object(record)));
             } else if incremental {
-                run.human_failure(error, cta.as_ref(), output.human, Some(path));
+                let exit = error.exit_code.unwrap_or(1);
+                run.human_failure(error, cta.as_ref(), output.human, Some(path), exit, false);
             } else {
-                run.write_output(output, false, Some(error.to_value()), path, cta.as_ref());
+                run.write_failure(output, error, path);
             }
             run.exit = error.exit_code.unwrap_or(1);
         };
@@ -4076,19 +4176,6 @@ fn json_error(code: &str, message: &str) -> Value {
     out.insert("code".into(), code.into());
     out.insert("message".into(), message.into());
     Value::Object(out)
-}
-
-/// Rebuilds an error from its output value, for terminal rendering. Errors with field errors
-/// render as validation help instead, so those are not rebuilt.
-fn error_from_value(value: &Value) -> Error {
-    let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
-    Error {
-        code: text("code").unwrap_or_default(),
-        details: value.get("details").cloned().map(Box::new),
-        hint: text("hint"),
-        message: text("message").unwrap_or_default(),
-        ..Error::default()
-    }
 }
 
 /// Builds the completion tree of a command group.

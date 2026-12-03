@@ -53,14 +53,23 @@ pub struct Failure {
     /// as `pr`. `None` when the error comes before any command or group matches, such as an
     /// unknown command at the root or an invalid built-in flag.
     pub command: Option<String>,
-    /// The error: its code, message, hint, and field errors.
+    /// The error: its code, message, hint, field errors, and details.
     pub error: Error,
+    /// The code the process exits with, which an error raised while reading the invocation
+    /// takes from [`Cli::usage_exit_code`].
+    pub exit_code: i32,
     /// The CLI's name, which suggested commands start with.
     pub program: String,
-    /// Commands to run next, such as the closest command name and `--help`.
+    /// Commands to run next, such as the closest command name and `--help`. `None` when there
+    /// are none.
     pub suggestions: Option<Suggestions>,
-    /// The terminal the error is rendered for.
+    /// The terminal the error is rendered for. Color is off when the error goes to standard
+    /// error, with [`Cli::errors_to_stderr`], and standard error is not a terminal.
     pub terminal: Terminal,
+    /// Whether incur raised the error while reading the invocation: an unknown command or
+    /// flag, a missing or invalid argument, option, or environment variable. Errors from
+    /// middleware and handlers are not, whatever their exit code.
+    pub usage: bool,
 }
 
 /// A command's output to show a person, passed to [`Cli::output_renderer`].

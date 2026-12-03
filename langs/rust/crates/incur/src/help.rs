@@ -18,7 +18,9 @@ pub struct Entry {
     pub args: Vec<Arg>,
     /// What the command does.
     pub description: Option<String>,
-    /// The command's examples, each as the arguments after its name. Empty for groups.
+    /// The command's examples. In a [`Help`], each is a full command line, as in
+    /// [`Help::examples`]; an entry built on its own holds the arguments after its name. Empty
+    /// for groups.
     pub examples: Vec<Example>,
     /// Whether the entry is a command, a group of commands, or a fetch command.
     pub kind: Kind,
@@ -151,6 +153,56 @@ pub enum Kind {
     Fetch,
 }
 
+/// How many colors a terminal shows, so a renderer can turn 24-bit colors into ones it has.
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+#[non_exhaustive]
+pub enum Colors {
+    /// The 16 ANSI colors.
+    Ansi,
+    /// The 256-color palette.
+    Ansi256,
+    /// 24-bit color. The default when the environment does not say.
+    #[default]
+    TrueColor,
+}
+
+impl Colors {
+    /// Reads the color depth from the environment, as Charm's colorprofile does without
+    /// querying terminfo or tmux: 24-bit for `COLORTERM=truecolor` or `24bit` (outside tmux and
+    /// screen), Windows Terminal, and terminals known to support it, such as kitty, Ghostty,
+    /// `WezTerm`, and Alacritty; 256 colors for a `TERM` ending in `256color` and for tmux and
+    /// screen; the 16 ANSI colors for any other `TERM`; and 24-bit when `TERM` is unset.
+    pub(crate) fn from_env(env: &dyn Fn(&str) -> Option<String>) -> Self {
+        let Some(term) = env("TERM").filter(|term| !term.is_empty()) else {
+            return Self::TrueColor;
+        };
+        let multiplexer = term.starts_with("tmux") || term.starts_with("screen");
+        let colorterm = env("COLORTERM").is_some_and(|value| {
+            ["truecolor", "24bit", "yes", "true"].contains(&value.to_lowercase().as_str())
+        });
+        let known = [
+            "alacritty",
+            "contour",
+            "foot",
+            "ghostty",
+            "kitty",
+            "rio",
+            "wezterm",
+        ]
+        .iter()
+        .any(|name| term.contains(name));
+        let st = term == "st" || term.starts_with("st-");
+        let windows = env("WT_SESSION").is_some_and(|session| !session.is_empty());
+        if known || st || windows || term.ends_with("direct") || (colorterm && !multiplexer) {
+            Self::TrueColor
+        } else if multiplexer || term.ends_with("256color") {
+            Self::Ansi256
+        } else {
+            Self::Ansi
+        }
+    }
+}
+
 /// The terminal output is written to, for renderers that style or wrap it.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
@@ -158,6 +210,8 @@ pub struct Terminal {
     /// Whether color is allowed: `false` when `NO_COLOR` is set to a non-empty value or `TERM`
     /// is `dumb`.
     pub color: bool,
+    /// How many colors the terminal shows, from `COLORTERM` and `TERM`.
+    pub colors: Colors,
     /// The width in columns from `COLUMNS`, when the environment exports it. Shells often keep
     /// it unexported, so a renderer that wraps should ask the terminal when this is `None`.
     pub width: Option<usize>,
@@ -170,6 +224,7 @@ impl Terminal {
         let dumb = env("TERM").is_some_and(|term| term == "dumb");
         Self {
             color: !no_color && !dumb,
+            colors: Colors::from_env(env),
             width: env("COLUMNS")
                 .and_then(|columns| columns.trim().parse().ok())
                 .filter(|width| *width > 0),
@@ -355,6 +410,32 @@ impl Problem {
     }
 }
 
+/// Returns examples as full command lines, from the arguments after `name`.
+fn full_examples(name: &str, examples: &[Example]) -> Vec<Example> {
+    examples
+        .iter()
+        .map(|example| Example {
+            command: if example.command.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{name} {}", example.command)
+            },
+            description: example.description.clone().filter(|d| !d.is_empty()),
+        })
+        .collect()
+}
+
+/// Returns the entries a help lists, with their examples as full command lines.
+fn entries(name: &str, entries: &[Entry]) -> Vec<Entry> {
+    entries
+        .iter()
+        .map(|entry| Entry {
+            examples: full_examples(&format!("{name} {}", entry.name), &entry.examples),
+            ..entry.clone()
+        })
+        .collect()
+}
+
 /// Help for a command group or a command, as data: what [`format_root`] and [`format_command`]
 /// print, section by section. Empty sections are not printed.
 #[derive(Clone, Debug, PartialEq)]
@@ -406,7 +487,8 @@ impl Help {
     pub fn group(name: &str, options: &Options<'_>) -> Self {
         let mut help = Self::new(Kind::Group, name, options);
         help.usage = vec![vec![Token::Program(name.to_owned()), Token::Commands]];
-        help.commands = options.commands.unwrap_or_default().to_vec();
+        help.examples = full_examples(name, options.examples.unwrap_or_default());
+        help.commands = entries(name, options.commands.unwrap_or_default());
         help.globals(options);
         help
     }
@@ -417,21 +499,9 @@ impl Help {
         help.usage = usage(name, options);
         help.args = options.args.map(args).unwrap_or_default();
         help.options = options.options.map(flags).unwrap_or_default();
-        help.examples = options
-            .examples
-            .unwrap_or_default()
-            .iter()
-            .map(|example| Example {
-                command: if example.command.is_empty() {
-                    name.to_owned()
-                } else {
-                    format!("{name} {}", example.command)
-                },
-                description: example.description.clone().filter(|d| !d.is_empty()),
-            })
-            .collect();
+        help.examples = full_examples(name, options.examples.unwrap_or_default());
         help.hint = options.hint.filter(|h| !h.is_empty()).map(str::to_owned);
-        help.commands = options.commands.unwrap_or_default().to_vec();
+        help.commands = entries(name, options.commands.unwrap_or_default());
         if !options.hide_global_options {
             help.globals(options);
         }

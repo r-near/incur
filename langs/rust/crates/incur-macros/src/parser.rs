@@ -253,7 +253,8 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let ident = &input.ident;
     let attrs = CommandAttrs::parse(&input.attrs, true)?;
     let mut checks = Vec::new();
-    let mut group_middleware = Vec::new();
+    // The middleware and examples of a command group, as builder calls on its CLI.
+    let mut group_calls = Vec::new();
     let node = match &input.data {
         Data::Struct(data) => {
             let (inputs, build, check) =
@@ -290,21 +291,25 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         }
         Data::Enum(data) => {
             // An enum is a command group: only its name, description, aliases (as a CLI),
-            // version, and middleware apply.
-            if let Some((key, span)) = attrs.first(&[
-                "destructive",
-                "example",
-                "hint",
-                "output",
-                "read_only",
-                "usage",
-            ]) {
+            // version, middleware, and examples apply.
+            if let Some((key, span)) =
+                attrs.first(&["destructive", "hint", "output", "read_only", "usage"])
+            {
                 return Err(syn::Error::new(
                     *span,
                     format!("`{key}` describes a command, but an enum is a command group"),
                 ));
             }
-            group_middleware.clone_from(&attrs.middleware);
+            group_calls.extend(
+                attrs
+                    .middleware
+                    .iter()
+                    .map(|middleware| quote!(.middleware(#middleware))),
+            );
+            group_calls.extend(attrs.examples.iter().map(|(command, description)| {
+                let description = option(description.clone());
+                quote!(.example(#command, #description))
+            }));
             let mut variants = Vec::new();
             for variant in &data.variants {
                 variants.push(register(variant, ident, &mut checks)?);
@@ -325,7 +330,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                     meta: ::incur::__private::Meta,
                     run: ::incur::__private::Run<Self>,
                 ) -> ::incur::Cli {
-                    let group = ::incur::Cli::new(name) #(.middleware(#group_middleware))*;
+                    let group = ::incur::Cli::new(name) #(#group_calls)*;
                     meta.or_description(<Self as ::incur::__private::Node>::DESCRIPTION)
                         .group::<Self>(cli, group, run)
                 }
@@ -372,7 +377,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         #[automatically_derived]
         impl ::incur::Parser for #ident {
             fn cli() -> ::incur::Cli {
-                #cli #(.middleware(#group_middleware))*
+                #cli #(#group_calls)*
             }
         }
 
