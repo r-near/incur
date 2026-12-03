@@ -349,7 +349,7 @@ enum Wallet {
 
 Options can't take the name of a built-in flag, such as `--format` or `--json`, or of another option, since incur would read the flag first. A derived command fails to compile, naming the option and both sides; other commands panic when they're registered.
 
-A group's options follow the command words, as every command's options do. For an option that every command shares and that people type before the command, such as `--network`, use `.globals::<T>()` instead: global options parse anywhere on the line, show on every command's help under "Custom Global Options", and handlers read them with `c.globals::<T>()`. `--llms-full` lists them once at the root, under `globals`, and every MCP tool's input schema includes them. Flatten what only some commands take, so the rest don't show it.
+A group's options follow the command words, as every command's options do. For an option that every command shares and that people type before the command, such as `--network`, use `.globals::<T>()` instead: global options parse anywhere on the line, show on every command's help under "Custom Global Options", and handlers read them with `c.globals::<T>()`. `--llms` and `--llms-full` list them once at the root, under `globals`, and a command's `--schema` beside its `options`; a command's own options leave them out. Every MCP tool's input schema includes them, after the command's own fields. Flatten what only some commands take, so the rest don't show it.
 
 ### Global options
 
@@ -438,7 +438,8 @@ use serde_json::{Map, Value};
 let cli = Cli::new("my-cli")
     // Terminal help, as data: sections, usage tokens, flags, and validation problems
     .help_renderer(|help| help.render())
-    // Terminal errors, as data: the error, the command, suggested commands, and the terminal
+    // Terminal errors, as data: the error, the command, the exit code, whether it is a usage
+    // error, suggested commands, and the terminal
     .error_renderer(|failure| format!("{}: {}", failure.error.code, failure.error.message))
     // Terminal output, as data, in place of TOON: once per result and once per stream chunk
     .output_renderer(|success| success.data.to_string())
@@ -459,13 +460,14 @@ let cli = Cli::new("my-cli")
 
 A prompt returns values, `Answer::Skip` to leave the fields missing, or `Answer::Cancel` when the person presses Esc or Ctrl-C, which fails the command with code `CANCELED` and exit code 130 (`.cancel_exit_code(n)` changes it) without running middleware. `field.check(&answer)` validates one answer the way incur will, so a prompt can ask again right away, and `missing.stdin_tty` says whether the process's standard input is a terminal.
 
-[`incur::help::Help`](https://docs.rs/incur/latest/incur/help/struct.Help.html) holds every section incur prints, already resolved, and `Help::render` returns the default text. `help.name` is the full command line, such as `my-cli pr list`, while each entry in `help.commands` is named without its group's path and carries its kind, arguments, options, and examples; flags and arguments carry their schema in `ty`. After a validation error, the renderer gets the command's help with `help.problems` set, and its text goes where errors go (stdout, or stderr with `errors_to_stderr`). `help.builtin` marks help for `completions`, `mcp`, and `skills`. A hook may call back into incur, such as running `--llms` on the CLI. Renderers run only when stdout is a terminal and no `--format` is passed; `help.terminal` and `failure.terminal` say whether `NO_COLOR` or `TERM=dumb` rule out color, and give the `COLUMNS` width when the shell exports it. The [`incur-style`](crates/incur-style) crate is a pair of these renderers in the style of Charm's fang for Go: uppercase section titles, an accented program name, usage and examples in a shaded block, wrapped columns, and an `ERROR` badge, with themes and `NO_COLOR` support.
+[`incur::help::Help`](https://docs.rs/incur/latest/incur/help/struct.Help.html) holds every section incur prints, already resolved, and `Help::render` returns the default text. `help.name` is the full command line, such as `my-cli pr list`, while each entry in `help.commands` is named without its group's path and carries its kind, arguments, options, and examples; flags and arguments carry their schema in `ty`. After a validation error, the renderer gets the command's help with `help.problems` set, and its text goes where errors go (stdout, or stderr with `errors_to_stderr`). Examples in `help.examples` and in each entry are full command lines; a group gets its own with `Cli::example` or `#[incur(example = "...")]` on an enum. `help.builtin` marks help for `completions`, `mcp`, and `skills`. A hook may call back into incur, such as running `--llms` on the CLI. Renderers run only when stdout is a terminal and no `--format` is passed, and `--full-output` skips the output and error renderers to print the envelope an agent gets. `help.terminal` and `failure.terminal` say whether `NO_COLOR` or `TERM=dumb` rule out color, or a non-terminal stderr when errors go there, how many colors `COLORTERM` and `TERM` allow, and the `COLUMNS` width when the shell exports it. `failure.exit_code` is the code the process exits with, and `failure.usage` marks errors in the invocation itself, such as an unknown flag. The [`incur-style`](crates/incur-style) crate is a pair of these renderers in the style of Charm's fang for Go: uppercase section titles, the program name and command words in their own colors, usage and examples in a padded block, command lists with each command's usage, wrapped columns, and an `ERROR` badge, with fang's own colors in `Theme::fang()` and `Theme::fang_light()`, other themes, badges per error code, and `NO_COLOR` support.
 
 ```rust,ignore
 use incur::Cli;
 use incur_style::{Color, StyleExt, Theme};
 
-let cli = Cli::new("my-cli").styled(Theme::default().accent(Color::Fixed(39)));
+let cli = Cli::new("my-cli").styled(Theme::fang());
+let accented = Cli::new("my-cli").styled(Theme::default().accent(Color::Fixed(39)));
 ```
 
 ```sh
