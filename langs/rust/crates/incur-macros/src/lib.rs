@@ -38,6 +38,8 @@ use syn::{
 /// - `#[incur(default)]` and `#[incur(default = expr)]` set the default the schema reports,
 ///   which parsing fills in before deserializing.
 /// - `#[incur(coerce)]` converts input to a number or boolean first, as `z.coerce` does.
+/// - `#[serde(flatten)]` adds the fields of another `Schema` struct in place of the field. An
+///   `Option` of it makes each of those fields optional.
 #[proc_macro_derive(Schema, attributes(incur))]
 pub fn derive_schema(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -92,6 +94,12 @@ pub fn derive_schema(input: TokenStream) -> TokenStream {
 /// - `#[incur(default)]` and `#[incur(default = expr)]` set a default. The field type must
 ///   implement `serde::Serialize`.
 /// - `#[incur(skip)]` leaves a field out of the input, set to `Default::default()`.
+/// - `#[incur(flatten)]` adds the fields of a `Schema` struct as options, in place of the
+///   field, which deserializes from them. Flags and lists among them default to `false` and
+///   empty. An `Option` of the struct is `None` unless the invocation passes one of its options.
+///
+/// Options cannot take the name of a built-in flag, such as `format`, or of another option,
+/// including one a flattened struct declares; the derive fails to compile, naming both.
 ///
 /// Field types implement `incur::Schema` and `serde::de::DeserializeOwned`.
 #[proc_macro_derive(Parser, attributes(incur))]
@@ -105,6 +113,7 @@ pub fn derive_parser(input: TokenStream) -> TokenStream {
 /// Expands the derive for a struct or enum.
 fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let container = Container::parse(&input.attrs)?;
+    let mut names_const = None;
     let body = match &input.data {
         Data::Struct(data) => {
             let Fields::Named(fields) = &data.fields else {
@@ -113,13 +122,44 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                     "Schema can only be derived for structs with named fields",
                 ));
             };
-            let mut entries = Vec::new();
+            let (mut entries, mut names, mut aliases, mut groups) =
+                (vec![], vec![], vec![], vec![]);
             for field in &fields.named {
-                if let Some(entry) = expand_field(&container, field)? {
-                    entries.push(entry);
+                let attrs = FieldAttrs::parse(&field.attrs, false)?;
+                if attrs.flatten {
+                    let (inner, optional) = flattened(&field.ty);
+                    entries.push(quote! {
+                        fields.extend(::incur::__private::flatten(
+                            &<#inner as ::incur::Schema>::schema(),
+                            #optional,
+                            false,
+                        ))
+                    });
+                    groups.push(quote!(<#inner as ::incur::Schema>::NAMES));
+                    continue;
+                }
+                let alias = attrs.alias;
+                if let Some((name, entry)) = expand_field(&container, field, attrs) {
+                    entries.push(quote!(fields.push(#entry)));
+                    names.push(name);
+                    aliases.extend(alias);
                 }
             }
-            quote!(::incur::schema::Type::object(::std::vec![#(#entries),*]))
+            let label = format!("`{}`", input.ident);
+            names_const = Some(quote! {
+                #[doc(hidden)]
+                const NAMES: &'static ::incur::__private::Names = &::incur::__private::Names {
+                    label: #label,
+                    fields: &[#(#names),*],
+                    aliases: &[#(#aliases),*],
+                    flattened: &[#(#groups),*],
+                };
+            });
+            quote! {{
+                let mut fields = ::std::vec::Vec::new();
+                #(#entries;)*
+                ::incur::schema::Type::object(fields)
+            }}
         }
         Data::Enum(data) => {
             let mut names = Vec::new();
@@ -161,15 +201,33 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
             fn schema() -> ::incur::schema::Type {
                 #body
             }
+
+            #names_const
         }
     })
 }
 
-/// Expands one struct field into an `incur::schema::Field` expression.
-fn expand_field(container: &Container, field: &syn::Field) -> syn::Result<Option<TokenStream2>> {
-    let attrs = FieldAttrs::parse(&field.attrs, false)?;
+/// Returns the type a flattened field contributes, and whether the field is an `Option` of it.
+fn flattened(ty: &syn::Type) -> (&syn::Type, bool) {
+    if let syn::Type::Path(path) = ty
+        && let Some(segment) = path.path.segments.last()
+        && segment.ident == "Option"
+        && let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments
+        && let Some(syn::GenericArgument::Type(inner)) = arguments.args.first()
+    {
+        return (inner, true);
+    }
+    (ty, false)
+}
+
+/// Expands one struct field into its name and `incur::schema::Field` expression.
+fn expand_field(
+    container: &Container,
+    field: &syn::Field,
+    attrs: FieldAttrs,
+) -> Option<(String, TokenStream2)> {
     if attrs.skip {
-        return Ok(None);
+        return None;
     }
     // Named fields always have an identifier.
     let ident = &field.ident;
@@ -181,7 +239,7 @@ fn expand_field(container: &Container, field: &syn::Field) -> syn::Result<Option
     let fallback = container
         .default
         .then(|| quote!(<Self as ::core::default::Default>::default().#ident));
-    Ok(Some(field_schema(&name, field, attrs, fallback)))
+    Some((name.clone(), field_schema(&name, field, attrs, fallback)))
 }
 
 /// Builds the `incur::schema::Field` expression of a field named `name`. `fallback` is the
@@ -304,6 +362,8 @@ struct FieldAttrs {
     rename: Option<String>,
     /// Whether the field is absent from input.
     skip: bool,
+    /// Whether the field's type contributes its fields in place of the field.
+    flatten: bool,
 }
 
 impl FieldAttrs {
@@ -332,7 +392,7 @@ impl FieldAttrs {
                     {
                         out.skip = true;
                     } else if meta.path.is_ident("flatten") {
-                        return Err(meta.error("incur schemas do not support `flatten`"));
+                        out.flatten = true;
                     } else {
                         skip_value(&meta)?;
                     }
@@ -363,6 +423,8 @@ impl FieldAttrs {
                         out.rename = Some(value.value());
                     } else if parser && meta.path.is_ident("skip") {
                         out.skip = true;
+                    } else if parser && meta.path.is_ident("flatten") {
+                        out.flatten = true;
                     } else if meta.path.is_ident("default") {
                         out.default = Some(if meta.input.peek(syn::Token![=]) {
                             Default::Expr(meta.value()?.parse()?)
