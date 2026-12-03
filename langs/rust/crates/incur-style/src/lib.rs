@@ -15,8 +15,11 @@
 //!     .styled(Theme::default().accent(Color::Fixed(39)));
 //! ```
 //!
+//! [`Theme::fang`] and [`Theme::fang_light`] use fang's own colors.
+//!
 //! Color follows the terminal: `NO_COLOR` set to a non-empty value, or `TERM=dumb`, prints
-//! the same layout without escape codes. Text wraps at the terminal width, capped at 100
+//! the same layout without escape codes, and terminals with fewer colors, by `COLORTERM` and
+//! `TERM`, get the nearest ones they have. Text wraps at the terminal width, capped at 100
 //! columns by default.
 
 mod error;
@@ -28,6 +31,17 @@ use incur::help::Help;
 use incur::{Cli, Failure};
 
 pub use crate::theme::{Color, Style, Theme};
+
+/// The badge of errors with one code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Badge {
+    /// The error code.
+    code: String,
+    /// The text on the badge.
+    label: String,
+    /// The badge's style.
+    style: Style,
+}
 
 /// How help lists incur's built-in global flags, such as `--format` and `--json`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -54,6 +68,8 @@ pub enum Globals {
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Styled {
+    /// The badges of error codes, in place of `ERROR` and the code.
+    badges: Vec<Badge>,
     /// How built-in global flags are listed.
     globals: Globals,
     /// The widest the output wraps at.
@@ -79,10 +95,35 @@ impl Styled {
     #[must_use]
     pub fn new(theme: Theme) -> Self {
         Self {
+            badges: Vec::new(),
             globals: Globals::Full,
             max_width: 100,
             theme,
         }
+    }
+
+    /// Shows errors with `code` under a badge of their own, such as `PENDING` for a transaction
+    /// that has not landed yet, in place of the `ERROR` badge and the code.
+    ///
+    /// ```
+    /// use incur_style::{Color, Style, Styled, Theme};
+    ///
+    /// let amber = Style::new().fg(Color::Ansi(0)).bg(Color::Ansi(3)).bold();
+    /// let styled = Styled::new(Theme::fang()).badge("TX_PENDING", "PENDING", amber);
+    /// ```
+    #[must_use]
+    pub fn badge(
+        mut self,
+        code: impl Into<String>,
+        label: impl Into<String>,
+        style: Style,
+    ) -> Self {
+        self.badges.push(Badge {
+            code: code.into(),
+            label: label.into(),
+            style,
+        });
+        self
     }
 
     /// Sets how built-in global flags are listed.
@@ -108,7 +149,7 @@ impl Styled {
     /// Renders an error.
     pub fn error(&self, failure: &Failure) -> String {
         let painter = paint::Painter::new(&self.theme, failure.terminal, self.max_width);
-        error::render(&painter, failure)
+        error::render(&painter, failure, &self.badges)
     }
 
     /// Sets the CLI's help and error renderers.

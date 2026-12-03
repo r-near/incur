@@ -65,7 +65,7 @@ pub(crate) fn cli() -> Cli {
                 }),
         )
         .group(pr)
-        .styled(Styled::new(Theme::default()).globals(Globals::Compact))
+        .styled(Styled::new(Theme::fang()).globals(Globals::Compact))
 }
 
 fn main() {
