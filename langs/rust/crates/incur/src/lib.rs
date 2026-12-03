@@ -14,6 +14,7 @@ mod fetch;
 pub mod filter;
 pub mod formatter;
 pub mod help;
+mod hooks;
 mod js;
 pub mod json;
 pub mod mcp;
