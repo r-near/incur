@@ -27,6 +27,8 @@ pub(crate) enum Executed {
         cta: Option<CtaBlock>,
         /// The data, or `None` for none.
         data: Option<Value>,
+        /// The process exit code after the data is written.
+        exit: Option<i32>,
     },
     /// A failure from parsing, middleware, or the handler.
     Error(Error),
@@ -36,6 +38,8 @@ pub(crate) enum Executed {
         chunks: Chunks,
         /// Suggested next commands, shown after the stream.
         cta: Option<CtaBlock>,
+        /// The process exit code after the stream ends without an error.
+        exit: Option<i32>,
         /// The middleware chain, waiting for the stream to be consumed.
         rest: Rest,
     },
@@ -60,8 +64,9 @@ impl Rest {
     }
 }
 
-/// A stream handed from the handler step, with its suggestions and the consumption signal.
-type Handover = (Chunks, Option<CtaBlock>, oneshot::Sender<()>);
+/// A stream handed from the handler step, with its suggestions, its exit code, and the
+/// consumption signal.
+type Handover = (Chunks, Option<CtaBlock>, Option<i32>, oneshot::Sender<()>);
 
 /// How far a middleware chain got before it yielded.
 enum Step {
@@ -74,7 +79,7 @@ enum Step {
 /// The result of a handed-over stream: middleware that already failed replaces it, and a chain
 /// still running resumes after the stream is consumed.
 fn handed_over(
-    (chunks, cta, done): Handover,
+    (chunks, cta, exit, done): Handover,
     finished: Option<Result<(), Error>>,
     chain: BoxFuture<Result<(), Error>>,
 ) -> Executed {
@@ -84,11 +89,13 @@ fn handed_over(
         Some(Ok(())) => Executed::Stream {
             chunks,
             cta,
+            exit,
             rest: Rest { done, chain: None },
         },
         None => Executed::Stream {
             chunks,
             cta,
+            exit,
             rest: Rest {
                 done,
                 chain: Some(chain),
@@ -136,11 +143,12 @@ pub(crate) async fn execute(
         Err(error) => Executed::Error(error),
         // Middleware that skips `next.run(c)` leaves no result.
         Ok(()) => match outcome_rx.try_recv().ok().flatten() {
-            Some(Inner::Data { cta, data }) => Executed::Data { cta, data },
+            Some(Inner::Data { cta, data, exit }) => Executed::Data { cta, data, exit },
             Some(Inner::Error(error)) => Executed::Error(error),
             Some(Inner::Stream { .. }) | None => Executed::Data {
                 cta: None,
                 data: None,
+                exit: None,
             },
         },
     }
@@ -162,6 +170,7 @@ fn terminal(
                 (Ok(_), None) => Outcome(Inner::Data {
                     cta: None,
                     data: None,
+                    exit: None,
                 }),
                 (Ok((parsed, env)), Some(handler)) => {
                     handler(Invocation {
@@ -182,9 +191,9 @@ fn terminal(
                     .await
                 }
             };
-            if let Inner::Stream { chunks, cta } = outcome.0 {
+            if let Inner::Stream { chunks, cta, exit } = outcome.0 {
                 let (done_tx, done_rx) = oneshot::channel();
-                let _ = stream_tx.send((chunks, cta, done_tx));
+                let _ = stream_tx.send((chunks, cta, exit, done_tx));
                 // Resolves with `Canceled` once the consumer drops the sender.
                 let _ = done_rx.await;
             } else {

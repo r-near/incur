@@ -3649,9 +3649,12 @@ impl Run<'_, '_> {
         output: &Output<'_>,
     ) {
         match executed {
-            Executed::Data { cta, data } => {
+            Executed::Data { cta, data, exit } => {
                 let cta = FormattedCtaBlock::new(&self.display_name, cta.as_ref());
                 self.write_output(output, true, data, path, cta.as_ref());
+                if let Some(exit) = exit {
+                    self.exit = exit;
+                }
             }
             Executed::Error(error) => match command {
                 Some(command)
@@ -3663,8 +3666,16 @@ impl Run<'_, '_> {
                 }
                 _ => self.write_failure(output, &error, path),
             },
-            Executed::Stream { chunks, cta, rest } => {
+            Executed::Stream {
+                chunks,
+                cta,
+                exit,
+                rest,
+            } => {
                 self.stream(chunks, cta.as_ref(), path, output).await;
+                if let Some(exit) = exit.filter(|_| self.exit == 0) {
+                    self.exit = exit;
+                }
                 if let Err(error) = rest.finish().await {
                     self.write_failure(output, &error, path);
                 }

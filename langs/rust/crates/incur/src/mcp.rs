@@ -1411,7 +1411,7 @@ impl Server<'_> {
         };
         match executed {
             Executed::Error(error) => self.failure(&error),
-            Executed::Data { cta, data } => {
+            Executed::Data { cta, data, .. } => {
                 let data = data.unwrap_or(Value::Null);
                 let cta = FormattedCtaBlock::new(&self.name, cta.as_ref());
                 let text = js::stringify(&data);
@@ -1433,6 +1433,7 @@ impl Server<'_> {
                 mut chunks,
                 cta,
                 rest,
+                ..
             } => {
                 let mut items = Vec::new();
                 let mut progress = 0u64;

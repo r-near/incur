@@ -447,7 +447,7 @@ impl Cli {
             Value::Object(meta)
         };
         match executed {
-            Executed::Data { cta, data } => {
+            Executed::Data { cta, data, .. } => {
                 let cta = FormattedCtaBlock::new(&self.name, cta.as_ref());
                 let mut out = Map::new();
                 out.insert("ok".into(), true.into());
@@ -470,7 +470,9 @@ impl Cli {
                 out.insert("meta".into(), meta(start, cta.as_ref()));
                 json_response(status, &Value::Object(out))
             }
-            Executed::Stream { chunks, cta, rest } => {
+            Executed::Stream {
+                chunks, cta, rest, ..
+            } => {
                 let name = self.name.clone();
                 let path = path.to_owned();
                 let lines = ndjson(chunks, cta, rest, name, path, start);

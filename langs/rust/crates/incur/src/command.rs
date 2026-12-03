@@ -144,6 +144,8 @@ pub(crate) enum Inner {
         cta: Option<CtaBlock>,
         /// The data, or `None` for no data.
         data: Option<Value>,
+        /// The process exit code after the data is written.
+        exit: Option<i32>,
     },
     /// A failure.
     Error(Error),
@@ -153,6 +155,8 @@ pub(crate) enum Inner {
         chunks: Chunks,
         /// Suggested next commands, shown after the stream.
         cta: Option<CtaBlock>,
+        /// The process exit code after the stream ends without an error.
+        exit: Option<i32>,
     },
 }
 
@@ -163,6 +167,28 @@ impl Outcome {
         match &mut self.0 {
             Inner::Data { cta, .. } | Inner::Stream { cta, .. } => *cta = Some(block),
             Inner::Error(error) => error.cta = Some(Box::new(block)),
+        }
+        self
+    }
+
+    /// Sets the exit code of the command-line process, which writes the output as usual and then
+    /// exits with `code`. Use it for results that are output and failure at once, such as a
+    /// transaction that landed but failed: the output still reaches stdout, and scripts see the
+    /// exit code.
+    ///
+    /// A stream exits with `code` once it ends without an error; an error sets
+    /// [`Error::exit_code`]. MCP tool results and HTTP responses do not change.
+    ///
+    /// ```
+    /// use serde_json::json;
+    ///
+    /// let outcome = incur::ok(json!({ "status": "failed" })).exit_code(4);
+    /// ```
+    #[must_use]
+    pub fn exit_code(mut self, code: i32) -> Self {
+        match &mut self.0 {
+            Inner::Data { exit, .. } | Inner::Stream { exit, .. } => *exit = Some(code),
+            Inner::Error(error) => error.exit_code = Some(code),
         }
         self
     }
@@ -187,7 +213,11 @@ fn to_data<T: Serialize>(data: &T) -> Result<Option<Value>, Error> {
 /// Returns data as a successful outcome.
 pub fn ok<T: Serialize>(data: T) -> Outcome {
     Outcome(match to_data(&data) {
-        Ok(data) => Inner::Data { cta: None, data },
+        Ok(data) => Inner::Data {
+            cta: None,
+            data,
+            exit: None,
+        },
         Err(error) => Inner::Error(error),
     })
 }
@@ -220,6 +250,7 @@ where
     Outcome(Inner::Stream {
         chunks: Box::pin(ToJson(Box::pin(chunks))),
         cta: None,
+        exit: None,
     })
 }
 
