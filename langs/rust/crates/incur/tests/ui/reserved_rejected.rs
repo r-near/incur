@@ -82,4 +82,18 @@ struct Help {
     short: Short,
 }
 
+#[derive(Deserialize, Schema)]
+struct Snake {
+    /// Print without sending
+    dry_run: bool,
+}
+
+/// A group field is named in camelCase, so it clashes with the same field inline.
+#[derive(Parser)]
+struct Cased {
+    dry_run: bool,
+    #[incur(flatten)]
+    snake: Snake,
+}
+
 fn main() {}

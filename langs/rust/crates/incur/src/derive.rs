@@ -283,26 +283,46 @@ impl Fields {
         if group.is_empty() {
             return Ok(None);
         }
-        for field in crate::__private::flatten(&T::schema(), false, true) {
-            if let Some(default) = field.ty.default {
-                group.entry(field.name).or_insert(default);
+        let schema = T::schema();
+        let options = crate::__private::flatten(&schema, false, true);
+        for (field, option) in schema.fields().iter().zip(options) {
+            if let Some(default) = option.ty.default {
+                group.entry(field.name.clone()).or_insert(default);
             }
         }
         Ok(Some(serde_json::from_value(Value::Object(group))?))
     }
 
-    /// Removes the options a type declares.
+    /// Removes the options a type declares, keyed by the type's own field names.
     fn group<T: Schema>(&mut self) -> Map<String, Value> {
         T::schema()
             .fields()
             .iter()
             .filter_map(|field| {
                 self.options
-                    .remove(&field.name)
+                    .remove(&option_name(&field.name))
                     .map(|value| (field.name.clone(), value))
             })
             .collect()
     }
+}
+
+/// Returns the option name of a flattened field: `dryRun` for `dry_run`, as the derive names
+/// the options a command declares inline.
+pub(crate) fn option_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut upper = false;
+    for ch in name.chars() {
+        if ch == '_' {
+            upper = true;
+        } else if upper {
+            out.push(ch.to_ascii_uppercase());
+            upper = false;
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 /// Removes a field and deserializes it, reading a missing field as `null`.

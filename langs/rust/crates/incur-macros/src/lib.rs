@@ -141,7 +141,8 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 let alias = attrs.alias;
                 if let Some((name, entry)) = expand_field(&container, field, attrs) {
                     entries.push(quote!(fields.push(#entry)));
-                    names.push(name);
+                    // Flattened into a command, the field is an option named in camelCase.
+                    names.push(RenameRule::Camel.apply_to_field(&name));
                     aliases.extend(alias);
                 }
             }

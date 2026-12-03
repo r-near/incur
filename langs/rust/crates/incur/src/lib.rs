@@ -73,20 +73,24 @@ pub mod __private {
     }
 
     /// Returns the fields of a flattened type. `optional` makes each field optional without a
-    /// default, for an `Option` of the type, so it stays absent unless passed. `fallback` gives
-    /// required flags and lists the `false` and empty defaults of derived options.
-    pub fn flatten(schema: &Type, optional: bool, fallback: bool) -> Vec<crate::schema::Field> {
+    /// default, for an `Option` of the type, so it stays absent unless passed. `options` is for
+    /// a command's options: fields are named in camelCase, as the options a command declares
+    /// inline are, and required flags and lists get `false` and empty defaults.
+    pub fn flatten(schema: &Type, optional: bool, options: bool) -> Vec<crate::schema::Field> {
         schema
             .fields()
             .iter()
             .cloned()
-            .map(|field| {
+            .map(|mut field| {
+                if options {
+                    field.name = crate::derive::option_name(&field.name);
+                }
                 field.map(|mut ty| {
                     if optional {
                         ty.default = None;
                         return ty.optional();
                     }
-                    if fallback && ty.default.is_none() && !ty.optional {
+                    if options && ty.default.is_none() && !ty.optional {
                         match ty.kind {
                             crate::schema::Kind::Boolean => return ty.default_value(false.into()),
                             crate::schema::Kind::Array { .. } => {

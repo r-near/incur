@@ -159,3 +159,30 @@ note: inside `incur::reserved::Message::fail`
    |
    |             Ok(message) => panic!("{}", message),
    |                            --------------------- in this macro invocation
+
+error[E0080]: evaluation panicked: option `--dry-run` is declared by both `Cased` and `Snake`
+  --> tests/ui/reserved_rejected.rs:92:10
+   |
+92 | #[derive(Parser)]
+   |          ^^^^^^ evaluation of `_` failed inside this call
+   |
+note: inside `incur::__private::check`
+  --> src/reserved.rs
+   |
+   | /                 Message::new()
+   | |                     .push("option `")
+   | |                     .flag(name)
+   | |                     .push("` is declared by both ")
+...  |
+   | |                     .push(fields[j].1)
+   | |                     .fail();
+   | |___________________________^
+note: inside `incur::reserved::Message::fail`
+  --> $RUST/core/src/panic.rs
+   |
+   = note: the failure occurred here
+   |
+  ::: src/reserved.rs
+   |
+   |             Ok(message) => panic!("{}", message),
+   |                            --------------------- in this macro invocation
