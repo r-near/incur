@@ -12,11 +12,58 @@ use crate::schema::Type;
 
 /// A command listed in help output.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Entry {
+    /// The command's positional arguments. Empty for groups and fetch commands.
+    pub args: Vec<Arg>,
     /// What the command does.
     pub description: Option<String>,
-    /// The command name.
+    /// The command's examples, each as the arguments after its name. Empty for groups.
+    pub examples: Vec<Example>,
+    /// Whether the entry is a command, a group of commands, or a fetch command.
+    pub kind: Kind,
+    /// The command name, without the path of the group that lists it.
     pub name: String,
+    /// The command's options. Empty for groups and fetch commands.
+    pub options: Vec<Flag>,
+}
+
+impl Entry {
+    /// Returns an entry for a command with a name and description and nothing else.
+    pub fn new(name: impl Into<String>, description: Option<String>) -> Self {
+        Self {
+            args: Vec::new(),
+            description,
+            examples: Vec::new(),
+            kind: Kind::Command,
+            name: name.into(),
+            options: Vec::new(),
+        }
+    }
+
+    /// Returns the entry of a command: its arguments, options, and examples.
+    pub(crate) fn command(
+        name: &str,
+        description: Option<String>,
+        args: Option<&Type>,
+        options: Option<&Type>,
+        examples: &[Example],
+    ) -> Self {
+        Self {
+            args: args.map(self::args).unwrap_or_default(),
+            examples: examples.to_vec(),
+            options: options.map(flags).unwrap_or_default(),
+            ..Self::new(name, description)
+        }
+    }
+
+    /// Returns the entry of a group or a fetch command.
+    pub(crate) fn of(kind: Kind, name: &str, description: Option<String>) -> Self {
+        Self {
+            kind,
+            ..Self::new(name, description)
+        }
+    }
 }
 
 /// An alternative usage line.
@@ -181,6 +228,8 @@ pub struct Arg {
     pub name: String,
     /// Whether the argument is required.
     pub required: bool,
+    /// The argument's schema: its kind, enum values, and constraints.
+    pub ty: Type,
     /// The type label, such as `string`, `number`, or `a|b` for an enum.
     pub value: String,
 }
@@ -197,6 +246,9 @@ pub struct Flag {
     pub description: String,
     /// The spellings, long first: `--save-dev` and `-D`, or `--llms` and `--llms-full`.
     pub names: Vec<String>,
+    /// The option's schema: its kind, enum values, and constraints. `None` for incur's
+    /// built-in flags.
+    pub ty: Option<Type>,
     /// The value placeholder, such as `string` or `toon|json|yaml|md|jsonl`. `None` for flags
     /// that take no value.
     pub value: Option<String>,
@@ -312,6 +364,9 @@ pub struct Help {
     pub aliases: Vec<String>,
     /// Positional arguments.
     pub args: Vec<Arg>,
+    /// Whether the help is for one of incur's built-in commands: `completions`, `mcp`, or
+    /// `skills`, and their subcommands.
+    pub builtin: bool,
     /// Subcommands, sorted by name.
     pub commands: Vec<Entry>,
     /// Global options the CLI declares, under "Custom Global Options".
@@ -360,18 +415,7 @@ impl Help {
     pub fn command(name: &str, options: &Options<'_>) -> Self {
         let mut help = Self::new(Kind::Command, name, options);
         help.usage = usage(name, options);
-        help.args = options
-            .args
-            .map(Type::fields)
-            .unwrap_or_default()
-            .iter()
-            .map(|field| Arg {
-                description: field.ty.description.clone(),
-                name: field.name.clone(),
-                required: !field.ty.is_optional(),
-                value: field.ty.type_name(),
-            })
-            .collect();
+        help.args = options.args.map(args).unwrap_or_default();
         help.options = options.options.map(flags).unwrap_or_default();
         help.examples = options
             .examples
@@ -429,6 +473,10 @@ impl Help {
             description: Some("Path segments are joined into the request URL path.".into()),
             name: "path".into(),
             required: true,
+            ty: Type::new(crate::schema::Kind::String {
+                min: None,
+                max: None,
+            }),
             value: "string".into(),
         }];
         let flag = |names: &[&str], value: Option<&str>, description: &str| Flag {
@@ -436,6 +484,7 @@ impl Help {
             deprecated: false,
             description: description.into(),
             names: names.iter().map(|name| (*name).to_owned()).collect(),
+            ty: None,
             value: value.map(str::to_owned),
         };
         help.options = vec![
@@ -465,6 +514,7 @@ impl Help {
         Self {
             aliases: options.aliases.to_vec(),
             args: Vec::new(),
+            builtin: false,
             commands: Vec::new(),
             custom_globals: Vec::new(),
             description: options
@@ -494,9 +544,13 @@ impl Help {
                 .filter(|(name, _)| !options.hide_skills || *name != "skills")
                 .filter(|(name, _)| !options.hide_mcp || *name != "mcp")
                 .filter(|(name, _)| !options.hide_builtins.contains(name))
-                .map(|(name, description)| Entry {
-                    description: Some((*description).to_owned()),
-                    name: (*name).to_owned(),
+                .map(|(name, description)| {
+                    let kind = if *name == "completions" {
+                        Kind::Command
+                    } else {
+                        Kind::Group
+                    };
+                    Entry::of(kind, name, Some((*description).to_owned()))
                 })
                 .collect();
         }
@@ -686,6 +740,21 @@ fn usage(name: &str, options: &Options<'_>) -> Vec<Vec<Token>> {
         .collect()
 }
 
+/// Returns the positional arguments of a schema.
+fn args(schema: &Type) -> Vec<Arg> {
+    schema
+        .fields()
+        .iter()
+        .map(|field| Arg {
+            description: field.ty.description.clone(),
+            name: field.name.clone(),
+            required: !field.ty.is_optional(),
+            ty: field.ty.clone(),
+            value: field.ty.type_name(),
+        })
+        .collect()
+}
+
 /// Lists the options of a schema as flags.
 fn flags(schema: &Type) -> Vec<Flag> {
     schema
@@ -706,6 +775,7 @@ fn flags(schema: &Type) -> Vec<Flag> {
                 deprecated: field.ty.deprecated,
                 description: field.ty.description.clone().unwrap_or_default(),
                 names,
+                ty: Some(field.ty.clone()),
                 value: (type_name != "boolean").then_some(type_name),
             }
         })
@@ -779,6 +849,7 @@ fn builtin(names: &[&str], value: Option<&str>, description: &str) -> Flag {
         deprecated: false,
         description: description.to_owned(),
         names: names.iter().map(|&name| name.to_owned()).collect(),
+        ty: None,
         value: value.map(str::to_owned),
     }
 }

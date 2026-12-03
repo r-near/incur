@@ -21,6 +21,9 @@ type Renderer = Arc<dyn Fn(&Help) -> String + Send + Sync>;
 /// Renders a terminal error.
 type ErrorRenderer = Arc<dyn Fn(&Failure) -> String + Send + Sync>;
 
+/// Renders a command's output on a terminal.
+type OutputRenderer = Arc<dyn Fn(&Success) -> String + Send + Sync>;
+
 /// Asks for missing input.
 type Prompter = Arc<dyn Fn(&Missing) -> Option<Map<String, Value>> + Send + Sync>;
 
@@ -31,6 +34,8 @@ pub(crate) struct Hooks {
     pub(crate) error: Option<ErrorRenderer>,
     /// Renders help on a terminal.
     pub(crate) help: Option<Renderer>,
+    /// Renders command output on a terminal.
+    pub(crate) output: Option<OutputRenderer>,
     /// Adds command details, the CLI's identity, and group descriptions to the JSON manifest.
     pub(crate) manifest_details: bool,
     /// Asks for missing required arguments and options.
@@ -41,6 +46,11 @@ pub(crate) struct Hooks {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct Failure {
+    /// The path of the command that failed, without the CLI's name, such as `pr merge`, and
+    /// empty for a root command. For an unknown command, the group it was looked up in, such
+    /// as `pr`. `None` when the error comes before any command or group matches, such as an
+    /// unknown command at the root or an invalid built-in flag.
+    pub command: Option<String>,
     /// The error: its code, message, hint, and field errors.
     pub error: Error,
     /// The CLI's name, which suggested commands start with.
@@ -48,6 +58,21 @@ pub struct Failure {
     /// Commands to run next, such as the closest command name and `--help`.
     pub suggestions: Option<Suggestions>,
     /// The terminal the error is rendered for.
+    pub terminal: Terminal,
+}
+
+/// A command's output to show a person, passed to [`Cli::output_renderer`].
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Success {
+    /// Whether the data is one chunk of a streamed result.
+    pub chunk: bool,
+    /// The path of the command, without the CLI's name, such as `pr list`, and empty for a
+    /// root command.
+    pub command: String,
+    /// The output, after `--filter-output`.
+    pub data: Value,
+    /// The terminal the output is rendered for.
     pub terminal: Terminal,
 }
 
@@ -122,6 +147,28 @@ impl Cli {
         F: Fn(&Help) -> String + Send + Sync + 'static,
     {
         self.hooks.help = Some(Arc::new(render));
+        self
+    }
+
+    /// Renders command output on a terminal with `render`, in place of incur's TOON.
+    ///
+    /// incur calls it when it prints a command's result for a human (stdout is a terminal and
+    /// no `--format` or `--json` is passed), once for a result and once per chunk of a stream.
+    /// The data is filtered by `--filter-output` first, and `--token-limit` applies to the
+    /// text it returns. Suggested commands still follow it. Output for agents, MCP, and HTTP
+    /// does not change.
+    ///
+    /// ```
+    /// use incur::Cli;
+    ///
+    /// let cli = Cli::new("tool").output_renderer(|success| format!("done: {}", success.data));
+    /// ```
+    #[must_use]
+    pub fn output_renderer<F>(mut self, render: F) -> Self
+    where
+        F: Fn(&Success) -> String + Send + Sync + 'static,
+    {
+        self.hooks.output = Some(Arc::new(render));
         self
     }
 

@@ -254,10 +254,7 @@ fn help_data_renders_the_plain_text() {
         prefix: Some("cat x |".into()),
         suffix: Some("| head".into()),
     }];
-    let entries = [help::Entry {
-        description: None,
-        name: "sub".into(),
-    }];
+    let entries = [help::Entry::new("sub", None)];
     let opts = help::Options {
         commands: Some(&entries),
         options: Some(&options),

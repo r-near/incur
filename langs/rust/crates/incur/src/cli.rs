@@ -1319,15 +1319,21 @@ fn help_entries(commands: &IndexMap<String, Entry>) -> Vec<HelpEntry> {
     let mut out = commands
         .iter()
         .filter_map(|(name, entry)| {
-            let description = match entry {
+            Some(match entry {
                 Entry::Alias(_) => return None,
-                Entry::Command(command) => command.description.clone(),
-                Entry::Fetch(gateway) => gateway.description.clone(),
-                Entry::Group(group) => group.description.clone(),
-            };
-            Some(HelpEntry {
-                description,
-                name: name.clone(),
+                Entry::Command(command) => HelpEntry::command(
+                    name,
+                    command.description.clone(),
+                    command.args.as_ref(),
+                    command.options.as_ref(),
+                    &command.examples,
+                ),
+                Entry::Fetch(gateway) => {
+                    HelpEntry::of(help::Kind::Fetch, name, gateway.description.clone())
+                }
+                Entry::Group(group) => {
+                    HelpEntry::of(help::Kind::Group, name, group.description.clone())
+                }
             })
         })
         .collect::<Vec<_>>();
@@ -1642,11 +1648,37 @@ impl Run<'_, '_> {
         }
     }
 
+    /// Formats a command's output, with the [`Cli::output_renderer`] when it is for a human.
+    fn format_data(&self, data: &Value, output: &Output<'_>, command: &str, chunk: bool) -> String {
+        match self.cli.hooks.output.as_ref().filter(|_| output.human) {
+            Some(render) => render(&crate::hooks::Success {
+                chunk,
+                command: if command == self.cli.name {
+                    ""
+                } else {
+                    command
+                }
+                .to_owned(),
+                data: data.clone(),
+                terminal: help::Terminal::from_env(self.io.env),
+            }),
+            None => formatter::format(data, output.format),
+        }
+    }
+
     /// Writes an error as text, then the suggestions after it, with the [`Cli::error_renderer`]
     /// when the text is for a human.
-    fn human_failure(&mut self, error: &Error, cta: Option<&FormattedCtaBlock>, human: bool) {
+    fn human_failure(
+        &mut self,
+        error: &Error,
+        cta: Option<&FormattedCtaBlock>,
+        human: bool,
+        command: Option<&str>,
+    ) {
         if let Some(render) = self.cli.hooks.error.clone().filter(|_| human) {
+            let root = command.is_some_and(|path| path == self.cli.name);
             let failure = crate::hooks::Failure {
+                command: command.map(|path| if root { "" } else { path }.to_owned()),
                 error: error.clone(),
                 program: self.cli.name.clone(),
                 suggestions: cta.map(crate::hooks::suggestions),
@@ -1659,6 +1691,17 @@ impl Run<'_, '_> {
         if let Some(cta) = cta {
             self.error_line(&cta.human());
         }
+    }
+
+    /// Renders the help of a built-in command or group, which [`help::Help::builtin`] marks.
+    fn builtin_text(&self, group: bool, name: &str, options: &help::Options<'_>) -> String {
+        let mut help = if group {
+            help::Help::group(name, options)
+        } else {
+            help::Help::command(name, options)
+        };
+        help.builtin = true;
+        self.render_help(&help)
     }
 
     /// Renders the help of a command group.
@@ -1716,7 +1759,7 @@ impl Run<'_, '_> {
     /// Reports an error before a command resolves. A usage error exits with the usage exit code.
     fn early_error(&mut self, error: &Error, human: bool, format: Format, usage: bool) {
         let code = if human {
-            self.human_failure(error, None, true);
+            self.human_failure(error, None, true, None);
             1
         } else {
             let text = formatter::format(&error.to_value(), format);
@@ -1900,7 +1943,7 @@ impl Run<'_, '_> {
                             "INVALID_SHELL",
                             format!("Unknown shell '{name}'. Supported: bash, fish, nushell, zsh"),
                         );
-                        self.human_failure(&error, None, self.human);
+                        self.human_failure(&error, None, self.human, Some("completions"));
                         self.exit = cli.machine.usage_code();
                     }
                 }
@@ -2476,7 +2519,8 @@ impl Run<'_, '_> {
             ))
             .describe("Shell to generate completions for"),
         )]);
-        let text = self.command_text(
+        let text = self.builtin_text(
+            false,
             &format!("{name} completions"),
             &help::Options {
                 args: Some(&args),
@@ -2507,10 +2551,7 @@ impl Run<'_, '_> {
         let Some(sub) = filtered.get(index + 1) else {
             let entries = subs
                 .iter()
-                .map(|s| HelpEntry {
-                    description: Some(s.2.to_owned()),
-                    name: s.1.to_owned(),
-                })
+                .map(|s| HelpEntry::new(s.1, Some(s.2.to_owned())))
                 .collect::<Vec<_>>();
             let aliases = if builtin == "skills" {
                 vec!["skill".to_owned()]
@@ -2518,7 +2559,8 @@ impl Run<'_, '_> {
                 Vec::new()
             };
             let description = BUILTINS.iter().find(|b| b.0 == builtin).map(|b| b.1);
-            let text = self.group_help(
+            let text = self.builtin_text(
+                true,
                 &format!("{name} {builtin}"),
                 &help::Options {
                     aliases: &aliases,
@@ -2568,7 +2610,7 @@ impl Run<'_, '_> {
             };
             let error = Error::new("COMMAND_NOT_FOUND", message);
             if human {
-                self.human_failure(&error, Some(&cta), true);
+                self.human_failure(&error, Some(&cta), true, Some(builtin));
             } else {
                 let mut value = Map::new();
                 value.insert("code".into(), error.code.into());
@@ -2619,7 +2661,8 @@ impl Run<'_, '_> {
                 _ => None,
             };
             let aliases = found.3.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
-            let text = self.command_text(
+            let text = self.builtin_text(
+                false,
                 &format!("{name} {builtin} {}", found.1),
                 &help::Options {
                     aliases: &aliases,
@@ -3319,7 +3362,8 @@ impl Run<'_, '_> {
         let failure = Error::new("COMMAND_NOT_FOUND", message);
         if output.human && !output.flags.full_output {
             let merged = FormattedCtaBlock::merge(Some(cta), self.notice.clone());
-            self.human_failure(&failure, merged.as_ref(), true);
+            let group = (!path.is_empty()).then_some(path);
+            self.human_failure(&failure, merged.as_ref(), true, group);
         } else {
             self.write_output(output, false, Some(failure.to_value()), error, Some(&cta));
         }
@@ -3381,14 +3425,14 @@ impl Run<'_, '_> {
         }
         if output.human && !flags.full_output {
             if let (false, Some(error)) = (ok, &body) {
-                self.human_failure(&error_from_value(error), cta, true);
+                self.human_failure(&error_from_value(error), cta, true, Some(command));
                 return;
             }
             if let Some(data) = body
                 .as_ref()
                 .filter(|d| ok && !d.is_null() && output.render)
             {
-                let text = Self::truncate(flags, &formatter::format(data, format)).0;
+                let text = Self::truncate(flags, &self.format_data(data, output, command, false)).0;
                 self.emit(!ok, &text);
             }
             if let Some(cta) = cta {
@@ -3913,7 +3957,7 @@ impl Run<'_, '_> {
                 }
                 run.writeln(&js::stringify(&Value::Object(record)));
             } else if incremental {
-                run.human_failure(error, cta.as_ref(), output.human);
+                run.human_failure(error, cta.as_ref(), output.human, Some(path));
             } else {
                 run.write_output(output, false, Some(error.to_value()), path, cta.as_ref());
             }
@@ -3934,9 +3978,8 @@ impl Run<'_, '_> {
                 }
                 Ok(value) if incremental => {
                     if output.render {
-                        let text =
-                            Self::truncate(output.flags, &formatter::format(&value, output.format))
-                                .0;
+                        let text = self.format_data(&value, output, path, true);
+                        let text = Self::truncate(output.flags, &text).0;
                         self.writeln(&text);
                     }
                 }
