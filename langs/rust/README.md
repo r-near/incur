@@ -457,6 +457,8 @@ let cli = Cli::new("my-cli")
     .manifest_details(true);
 ```
 
+A prompt returns values, `Answer::Skip` to leave the fields missing, or `Answer::Cancel` when the person presses Esc or Ctrl-C, which fails the command with code `CANCELED` and exit code 130 (`.cancel_exit_code(n)` changes it) without running middleware. `field.check(&answer)` validates one answer the way incur will, so a prompt can ask again right away, and `missing.stdin_tty` says whether the process's standard input is a terminal.
+
 [`incur::help::Help`](https://docs.rs/incur/latest/incur/help/struct.Help.html) holds every section incur prints, already resolved, and `Help::render` returns the default text. `help.name` is the full command line, such as `my-cli pr list`, while each entry in `help.commands` is named without its group's path and carries its kind, arguments, options, and examples; flags and arguments carry their schema in `ty`. After a validation error, the renderer gets the command's help with `help.problems` set, and its text goes where errors go (stdout, or stderr with `errors_to_stderr`). `help.builtin` marks help for `completions`, `mcp`, and `skills`. A hook may call back into incur, such as running `--llms` on the CLI. Renderers run only when stdout is a terminal and no `--format` is passed; `help.terminal` and `failure.terminal` say whether `NO_COLOR` or `TERM=dumb` rule out color, and give the `COLUMNS` width when the shell exports it. The [`incur-style`](crates/incur-style) crate is a pair of these renderers in the style of Charm's fang for Go: uppercase section titles, an accented program name, usage and examples in a shaded block, wrapped columns, and an `ERROR` badge, with themes and `NO_COLOR` support.
 
 ```rust,ignore
