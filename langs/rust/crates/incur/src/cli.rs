@@ -208,7 +208,8 @@ pub struct Io<'a> {
     /// Standard error.
     pub stderr: &'a mut (dyn Write + Send),
     /// Standard input lines, without line endings. `--mcp` reads JSON-RPC messages from it.
-    /// Pass `&mut futures::stream::empty()` when there is no input.
+    /// Pass a [`Stdin`] for the process's own, or `&mut futures::stream::empty()` when there is
+    /// no input.
     pub stdin: &'a mut (dyn Stream<Item = String> + Send + Unpin),
     /// Standard output.
     pub stdout: &'a mut (dyn Write + Send),
@@ -830,6 +831,8 @@ impl Cli {
             shadowed: Vec::new(),
             start: Instant::now(),
             usage: false,
+            canceled: false,
+            unrendered: std::cell::Cell::new(false),
         };
         run.serve(argv).await;
         run.exit
@@ -878,7 +881,7 @@ pub(crate) struct Process {
     /// Standard error.
     stderr: std::io::Stderr,
     /// Standard input lines.
-    stdin: ProcessLines,
+    stdin: Stdin,
     /// Standard output.
     stdout: std::io::Stdout,
 }
@@ -889,7 +892,7 @@ impl Process {
         Self {
             argv: std::env::args().skip(1).collect(),
             stderr: std::io::stderr(),
-            stdin: ProcessLines::default(),
+            stdin: Stdin::default(),
             stdout: std::io::stdout(),
         }
     }
@@ -906,12 +909,36 @@ impl Process {
     }
 }
 
-/// Process standard input as lines, read on a thread started at the first poll so commands that
-/// never read input leave it untouched.
+/// The process's standard input as lines, for [`Io::stdin`], so [`Cli::serve_with`] can serve
+/// `--mcp` and a bare `mcp` command over stdio. A thread reads it from the first poll on, so a
+/// run that never reads input, such as one that prompts, leaves it untouched.
+///
+/// ```no_run
+/// use incur::{Cli, Io, Stdin};
+///
+/// let argv = std::env::args().skip(1).collect::<Vec<_>>();
+/// let mut stdin = Stdin::default();
+/// let code = Cli::new("tool").serve_with(
+///     &argv,
+///     &mut Io {
+///         env: &|key| std::env::var(key).ok(),
+///         stderr: &mut std::io::stderr(),
+///         stdin: &mut stdin,
+///         stdout: &mut std::io::stdout(),
+///         tty: false,
+///     },
+/// );
+/// ```
 #[derive(Default)]
-struct ProcessLines(Option<mpsc::UnboundedReceiver<String>>);
+pub struct Stdin(Option<mpsc::UnboundedReceiver<String>>);
 
-impl Stream for ProcessLines {
+impl std::fmt::Debug for Stdin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Stdin").finish_non_exhaustive()
+    }
+}
+
+impl Stream for Stdin {
     type Item = String;
 
     fn poll_next(
@@ -1657,6 +1684,11 @@ struct Run<'a, 'b> {
     start: Instant,
     /// Whether the error being reported came from reading the invocation.
     usage: bool,
+    /// Whether the error being reported is a canceled prompt.
+    canceled: bool,
+    /// Whether a renderer returned empty text, which is then written as nothing, not as an
+    /// empty line.
+    unrendered: std::cell::Cell<bool>,
 }
 
 /// Output settings resolved for a command.
@@ -1681,7 +1713,20 @@ impl Run<'_, '_> {
 
     /// Writes a line to stdout.
     fn writeln(&mut self, text: &str) {
-        write_line(self.io.stdout, text);
+        if !self.skip(text) {
+            write_line(self.io.stdout, text);
+        }
+    }
+
+    /// Returns whether `text` is a renderer's empty result, which is not written.
+    fn skip(&self, text: &str) -> bool {
+        text.is_empty() && self.unrendered.take()
+    }
+
+    /// Returns a renderer's result, noting when it is empty.
+    fn rendered(&self, text: String) -> String {
+        self.unrendered.set(text.is_empty());
+        text
     }
 
     /// Reads an environment variable.
@@ -1700,7 +1745,7 @@ impl Run<'_, '_> {
             Some(render) => {
                 let mut help = help.clone();
                 help.terminal = self.terminal(help.problems.is_some());
-                render(&help)
+                self.rendered(render(&help))
             }
             None => help.render(),
         }
@@ -1709,7 +1754,7 @@ impl Run<'_, '_> {
     /// Formats a command's output, with the [`Cli::output_renderer`] when it is for a human.
     fn format_data(&self, data: &Value, output: &Output<'_>, command: &str, chunk: bool) -> String {
         match self.cli.hooks.output.as_ref().filter(|_| output.human) {
-            Some(render) => render(&crate::hooks::Success {
+            Some(render) => self.rendered(render(&crate::hooks::Success {
                 chunk,
                 command: if command == self.cli.name {
                     ""
@@ -1719,7 +1764,7 @@ impl Run<'_, '_> {
                 .to_owned(),
                 data: data.clone(),
                 terminal: help::Terminal::from_env(self.io.env),
-            }),
+            })),
             None => formatter::format(data, output.format),
         }
     }
@@ -1738,6 +1783,7 @@ impl Run<'_, '_> {
         if let Some(render) = self.cli.hooks.error.clone().filter(|_| human) {
             let root = command.is_some_and(|path| path == self.cli.name);
             let failure = crate::hooks::Failure {
+                canceled: std::mem::take(&mut self.canceled),
                 command: command.map(|path| if root { "" } else { path }.to_owned()),
                 error: error.clone(),
                 exit_code: exit,
@@ -1748,7 +1794,8 @@ impl Run<'_, '_> {
                 terminal: self.terminal(true),
                 usage,
             };
-            self.error_line(&render(&failure));
+            let text = self.rendered(render(&failure));
+            self.error_line(&text);
             return;
         }
         fail(self.errors(), error);
@@ -1819,7 +1866,9 @@ impl Run<'_, '_> {
 
     /// Writes a line of error output.
     fn error_line(&mut self, text: &str) {
-        write_line(self.errors(), text);
+        if !self.skip(text) {
+            write_line(self.errors(), text);
+        }
     }
 
     /// Writes a line of error output when `error` is set, and of standard output otherwise.
@@ -1842,7 +1891,8 @@ impl Run<'_, '_> {
             self.human_failure(error, None, true, None, exit, usage);
             1
         } else {
-            let text = formatter::format(&self.cli.machine.envelope(error.to_value()), format);
+            let machine = &self.cli.machine;
+            let text = machine.format_error(&machine.error(error.to_value()), format);
             self.error_line(&text);
             1
         };
@@ -2722,8 +2772,8 @@ impl Run<'_, '_> {
                 value.insert("code".into(), error.code.into());
                 value.insert("message".into(), error.message.into());
                 value.insert("cta".into(), cta.to_value());
-                let value = self.cli.machine.envelope(Value::Object(value));
-                self.error_line(&formatter::format(&value, flags.format));
+                let value = self.cli.machine.error(Value::Object(value));
+                self.error_line(&self.cli.machine.format_error(&value, flags.format));
             }
             self.exit = self.cli.machine.usage_code();
             return;
@@ -2801,8 +2851,12 @@ impl Run<'_, '_> {
         let mut value = Map::new();
         value.insert("code".into(), code.into());
         value.insert("message".into(), error.message.clone().into());
-        let value = self.cli.machine.envelope(Value::Object(value));
-        self.error_line(&formatter::format(&value, Self::action_format(flags)));
+        let value = self.cli.machine.error(Value::Object(value));
+        let text = self
+            .cli
+            .machine
+            .format_error(&value, Self::action_format(flags));
+        self.error_line(&text);
         self.exit = 1;
     }
 
@@ -3521,8 +3575,10 @@ impl Run<'_, '_> {
             (Some(paths), true, Some(data)) => filter::apply(&data, paths),
             (_, _, body) => body,
         };
-        let fmt = |value: Option<&Value>| {
-            value.map_or_else(String::new, |v| formatter::format(v, format))
+        let machine = &self.cli.machine;
+        let fmt = |value: Option<&Value>| match value {
+            Some(value) if !ok => machine.format_error(value, format),
+            value => value.map_or_else(String::new, |v| formatter::format(v, format)),
         };
         if flags.token_count {
             let text = fmt(body.as_ref());
@@ -3586,7 +3642,7 @@ impl Run<'_, '_> {
             if ok {
                 value
             } else {
-                self.cli.machine.envelope(value)
+                self.cli.machine.error(value)
             }
         };
         let Some(cta) = cta else {
@@ -3612,7 +3668,7 @@ impl Run<'_, '_> {
                 Value::Object(map)
             }
         };
-        let text = Self::truncate(flags, &formatter::format(&wrap(payload), format)).0;
+        let text = Self::truncate(flags, &fmt(Some(&wrap(payload)))).0;
         self.emit(!ok, &text);
     }
 
@@ -3623,6 +3679,7 @@ impl Run<'_, '_> {
         self.write_output(output, false, Some(error.to_value()), command, cta.as_ref());
         self.failed = None;
         self.usage = false;
+        self.canceled = false;
         self.exit = error.exit_code.unwrap_or(1);
     }
 
@@ -3838,11 +3895,13 @@ impl Run<'_, '_> {
         // terminal step reports its result after middleware, as TypeScript does.
         let prompt = cli.hooks.prompt.clone();
         let tty = self.io.tty;
+        let human = output.human;
         let mut canceled = false;
         let mut fill = |fields| {
             let answer = prompt.as_ref()?(&crate::hooks::Missing {
                 command: path.to_owned(),
                 fields,
+                human,
                 stdin_tty: std::io::IsTerminal::is_terminal(&std::io::stdin()),
                 tty,
             });
@@ -3890,6 +3949,7 @@ impl Run<'_, '_> {
             .await
         };
         self.usage = matches!((&executed, &parse_error), (Executed::Error(error), Some(parsed)) if error == parsed);
+        self.canceled = canceled;
         self.report(executed, Some(command), path, output).await;
     }
 

@@ -35,7 +35,7 @@ mod url;
 mod yaml;
 
 pub use body::Body;
-pub use cli::{BannerMode, Cli, Config, Io};
+pub use cli::{BannerMode, Cli, Config, Io, Stdin};
 pub use command::{
     Command, Context, HandlerOutput, Input, IntoOutcome, MaybeFuture, MiddlewareContext, Next,
     Outcome, OutputPolicy, Result, Transport, Vars, marker, ok, stream,

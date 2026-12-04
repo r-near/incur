@@ -48,6 +48,9 @@ pub(crate) struct Hooks {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct Failure {
+    /// Whether the person canceled a [`Cli::prompt_missing`] prompt, which fails with code
+    /// `CANCELED`. A handler's own `CANCELED` error is not.
+    pub canceled: bool,
     /// The path of the command that failed, without the CLI's name, such as `pr merge`, and
     /// empty for a root command. For an unknown command, the group it was looked up in, such
     /// as `pr`. `None` when the error comes before any command or group matches, such as an
@@ -116,6 +119,10 @@ pub struct Missing {
     pub command: String,
     /// The missing fields: arguments first, in order, then options.
     pub fields: Vec<MissingField>,
+    /// Whether the run's output is for a person: stdout is a terminal and no `--format` or
+    /// `--json` is passed. With `--json` on a terminal, it is `false` while [`Missing::tty`] is
+    /// `true`.
+    pub human: bool,
     /// Whether the process's standard input is a terminal, which a prompt reads answers from.
     /// It is the process's, not [`Io::stdin`](crate::Io::stdin), which carries `--mcp` messages.
     pub stdin_tty: bool,
@@ -283,7 +290,7 @@ impl Cli {
     /// as if they had been passed; [`MissingField::check`] validates one answer up front, so a
     /// prompt can ask again. A string value for a number or boolean option is coerced as argv
     /// is; an array field takes an array. It runs before middleware. Only the command line
-    /// calls it, never MCP or HTTP; check [`Missing::tty`] and [`Missing::stdin_tty`] before
+    /// calls it, never MCP or HTTP; check [`Missing::human`] and [`Missing::stdin_tty`] before
     /// reading from a terminal.
     ///
     /// ```
@@ -291,7 +298,7 @@ impl Cli {
     /// use serde_json::{Map, Value};
     ///
     /// let cli = Cli::new("tool").prompt_missing(|prompt| {
-    ///     prompt.tty.then(|| {
+    ///     (prompt.human && prompt.stdin_tty).then(|| {
     ///         prompt
     ///             .fields
     ///             .iter()
@@ -332,8 +339,9 @@ impl Cli {
     /// json`): a `cli` object with the CLI's name, description, and version, and a `groups` map
     /// from each command group's path to its description. `--llms` also gives each command the
     /// JSON Schemas of its arguments and options, under `schema.args` and `schema.options`, and
-    /// `--llms-full` gives each command its `aliases`, its `hint`, and `destructive: true` when
-    /// it is destructive.
+    /// `--llms-full` gives each command its `aliases`, its `hint`, `destructive: true` when it
+    /// is destructive, `readOnly: true` when it is [read-only](crate::Command::read_only) and not
+    /// destructive, `idempotent: true`, and `openWorld: true`.
     ///
     /// The Markdown manifest does not change.
     ///
@@ -351,16 +359,26 @@ impl Cli {
     }
 }
 
-/// Adds a command's aliases, hint, and destructive flag to its `--llms-full` manifest entry.
+/// Adds a command's aliases, hint, and behavior flags to its `--llms-full` manifest entry.
 pub(crate) fn command_details(out: &mut Map<String, Value>, command: &Command) {
     if !command.aliases.is_empty() {
         out.insert("aliases".into(), command.aliases.clone().into());
     }
-    if cli::destructive(command) {
+    let destructive = cli::destructive(command);
+    if destructive {
         out.insert("destructive".into(), true.into());
     }
     if let Some(hint) = command.hint.as_ref().filter(|h| !h.is_empty()) {
         out.insert("hint".into(), hint.clone().into());
+    }
+    for (key, set) in [
+        ("idempotent", command.idempotent),
+        ("openWorld", command.open_world),
+        ("readOnly", command.read_only && !destructive),
+    ] {
+        if set {
+            out.insert(key.into(), true.into());
+        }
     }
 }
 

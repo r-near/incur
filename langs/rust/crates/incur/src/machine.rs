@@ -6,16 +6,21 @@
 
 use crate::cli::Cli;
 use crate::errors::Error;
-use crate::formatter::Format;
+use crate::formatter::{self, Format};
+use crate::js;
 use serde_json::{Map, Value};
 
 /// Machine-output settings of a [`Cli`].
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Machine {
+    /// Whether JSON errors are written on one line.
+    pub(crate) compact_errors: bool,
     /// The key machine-readable errors are wrapped in.
     pub(crate) error_envelope: Option<String>,
     /// Whether error output goes to standard error.
     pub(crate) errors_to_stderr: bool,
+    /// Whether an error's details are spread onto the error.
+    pub(crate) inline_details: bool,
     /// The format when stdout is not a terminal and no format flag is given.
     pub(crate) piped_format: Option<Format>,
     /// The exit code of usage errors.
@@ -36,8 +41,18 @@ impl Machine {
         self.usage_exit_code.unwrap_or(1)
     }
 
-    /// Wraps a machine-readable error in the [`Cli::error_envelope`] key, when one is set.
-    pub(crate) fn envelope(&self, error: Value) -> Value {
+    /// Prepares a machine-readable error: its details spread onto it with
+    /// [`Cli::inline_error_details`], then wrapped in the [`Cli::error_envelope`] key.
+    pub(crate) fn error(&self, mut error: Value) -> Value {
+        if self.inline_details
+            && let Value::Object(map) = &mut error
+            && let Some(Value::Object(details)) = map.get("details").cloned()
+        {
+            map.remove("details");
+            for (key, value) in details {
+                map.entry(key).or_insert(value);
+            }
+        }
         match &self.error_envelope {
             Some(key) => {
                 let mut out = Map::new();
@@ -47,9 +62,54 @@ impl Machine {
             None => error,
         }
     }
+
+    /// Formats a machine-readable error, on one line in JSON with [`Cli::compact_errors`].
+    pub(crate) fn format_error(&self, error: &Value, format: Format) -> String {
+        if self.compact_errors && format == Format::Json && !error.is_null() {
+            js::stringify(error)
+        } else {
+            formatter::format(error, format)
+        }
+    }
 }
 
 impl Cli {
+    /// Writes JSON errors on one line, such as `{"error":{"code":"NOT_FOUND",...}}`, so a script
+    /// reading standard error gets one error per line. Other formats, data, and the
+    /// `--full-output` envelope do not change.
+    ///
+    /// ```
+    /// use incur::{Cli, Format};
+    ///
+    /// let cli = Cli::new("tool").piped_format(Format::Json).compact_errors(true);
+    /// ```
+    #[must_use]
+    // Not inlined across crates, which would drop the coverage counters of a one-line builder.
+    #[inline(never)]
+    pub fn compact_errors(mut self, compact: bool) -> Self {
+        self.machine.compact_errors = compact;
+        self
+    }
+
+    /// Spreads the fields of an error's [`details`](Error::details) onto the error in
+    /// command-line output, so `Error::new("TX_PENDING", "...").details(json!({"txHash": h}))`
+    /// writes `{"code":"TX_PENDING","message":"...","txHash":...}`. The error's own fields win
+    /// over details with the same name, and details that are not an object stay under
+    /// `details`. MCP results keep them under `_meta.error.details`.
+    ///
+    /// ```
+    /// use incur::Cli;
+    ///
+    /// let cli = Cli::new("tool").inline_error_details(true);
+    /// ```
+    #[must_use]
+    // Not inlined across crates, which would drop the coverage counters of a one-line builder.
+    #[inline(never)]
+    pub fn inline_error_details(mut self, inline: bool) -> Self {
+        self.machine.inline_details = inline;
+        self
+    }
+
     /// Wraps machine-readable errors in an object under `key`, such as `{"error": {"code": ...,
     /// "message": ...}}` for `error_envelope("error")`, so a script can tell an error from data
     /// by its shape.
