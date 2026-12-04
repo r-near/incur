@@ -168,6 +168,10 @@ pub trait Leaf {
 /// Command metadata from variant and type attributes.
 #[doc(hidden)]
 #[derive(Clone, Copy, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Each marks an independent trait of the command."
+)]
 pub struct Meta {
     /// Alternative names.
     pub aliases: &'static [&'static str],
@@ -183,6 +187,10 @@ pub struct Meta {
     pub output: Option<fn() -> Type>,
     /// Whether the command only reads state.
     pub read_only: bool,
+    /// Whether running the command again with the same input has no further effect.
+    pub idempotent: bool,
+    /// Whether the command reaches services outside the CLI.
+    pub open_world: bool,
 }
 
 impl Meta {
@@ -214,6 +222,8 @@ impl Meta {
             hint: self.hint.or(fallback.hint),
             output: self.output.or(fallback.output),
             read_only: self.read_only || fallback.read_only,
+            idempotent: self.idempotent || fallback.idempotent,
+            open_world: self.open_world || fallback.open_world,
         }
     }
 
@@ -365,6 +375,8 @@ pub fn leaf<T: Send + 'static>(
         options,
         output: meta.output.map(|output| output()),
         read_only: meta.read_only,
+        idempotent: meta.idempotent,
+        open_world: meta.open_world,
         ..Command::new()
     };
     command.handler = Some(Arc::new(move |mut input: Invocation| {

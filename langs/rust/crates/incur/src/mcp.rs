@@ -183,9 +183,11 @@ impl Mcp {
 
     /// Gives each tool the hints its command declares: `readOnlyHint: false` and
     /// `destructiveHint: true` for a [`Command::destructive`](crate::Command::destructive)
-    /// command, and `readOnlyHint: true` for a [`Command::read_only`](crate::Command::read_only)
-    /// one. Hints set with [`Tool::annotations`] win, and other commands get none: a command
-    /// that is not destructive may still write.
+    /// command, `readOnlyHint: true` for a [`Command::read_only`](crate::Command::read_only)
+    /// one, `idempotentHint: true` for a [`Command::idempotent`](crate::Command::idempotent)
+    /// one, and `openWorldHint: true` for a [`Command::open_world`](crate::Command::open_world)
+    /// one. Hints set with [`Tool::annotations`] win, and a command marked with none gets none:
+    /// a command that is not destructive may still write.
     ///
     /// ```
     /// use incur::{Cli, Command, Mcp};
@@ -621,16 +623,25 @@ pub(crate) fn collect(
 
 /// Adds the hints a tool's command declares to its annotations, unless they set them.
 fn command_hints(tool: &mut ToolEntry) {
-    let hints: &[(&str, bool)] = if tool.command.destructive {
-        &[("readOnlyHint", false), ("destructiveHint", true)]
-    } else if tool.command.read_only {
-        &[("readOnlyHint", true)]
-    } else {
+    let command = &tool.command;
+    let mut hints = Vec::new();
+    if command.destructive {
+        hints.extend([("readOnlyHint", false), ("destructiveHint", true)]);
+    } else if command.read_only {
+        hints.push(("readOnlyHint", true));
+    }
+    if command.idempotent {
+        hints.push(("idempotentHint", true));
+    }
+    if command.open_world {
+        hints.push(("openWorldHint", true));
+    }
+    if hints.is_empty() {
         return;
-    };
+    }
     let annotations = tool.annotations.get_or_insert_with(Map::new);
     for (key, value) in hints {
-        annotations.entry(*key).or_insert((*value).into());
+        annotations.entry(key).or_insert(value.into());
     }
 }
 

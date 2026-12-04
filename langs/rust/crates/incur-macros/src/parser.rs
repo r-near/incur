@@ -11,12 +11,14 @@ use syn::{
 use crate::{FieldAttrs, RenameRule, doc, field_schema, flattened, unraw};
 
 /// Attributes that describe a command, which a command group does not take.
-const COMMAND_ONLY: [&str; 8] = [
+const COMMAND_ONLY: [&str; 10] = [
     "aliases",
     "destructive",
     "example",
     "hint",
+    "idempotent",
     "middleware",
+    "open_world",
     "output",
     "read_only",
     "usage",
@@ -24,6 +26,10 @@ const COMMAND_ONLY: [&str; 8] = [
 
 /// Command and CLI attributes of a type or variant.
 #[derive(Clone, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Each marks an independent trait of the command."
+)]
 struct CommandAttrs {
     /// Alternative names: binary aliases on a CLI, command aliases on a variant.
     aliases: Vec<String>,
@@ -41,6 +47,10 @@ struct CommandAttrs {
     middleware: Vec<Expr>,
     /// Whether the command only reads state.
     read_only: bool,
+    /// Whether running the command again with the same input has no further effect.
+    idempotent: bool,
+    /// Whether the command reaches services outside the CLI.
+    open_world: bool,
     /// The command or CLI name.
     name: Option<String>,
     /// The output schema type.
@@ -103,6 +113,8 @@ impl CommandAttrs {
                     "name" => out.name = Some(meta.value()?.parse::<LitStr>()?.value()),
                     "output" => out.output = Some(meta.value()?.parse()?),
                     "read_only" => out.read_only = true,
+                    "idempotent" => out.idempotent = true,
+                    "open_world" => out.open_world = true,
                     "usage" => out.usages.push(usage(&meta)?),
                     "version" if cli => {
                         out.version = Some(if meta.input.peek(syn::Token![=]) {
@@ -132,6 +144,8 @@ impl CommandAttrs {
         let description = option(self.description.clone().or_else(|| doc(attrs)));
         let destructive = self.destructive;
         let read_only = self.read_only;
+        let idempotent = self.idempotent;
+        let open_world = self.open_world;
         let hint = option(self.hint.clone());
         let output = self.output.as_ref().map_or_else(
             || quote!(::core::option::Option::None),
@@ -164,6 +178,8 @@ impl CommandAttrs {
                 hint: #hint,
                 output: #output,
                 read_only: #read_only,
+                idempotent: #idempotent,
+                open_world: #open_world,
             }
         }
     }
@@ -292,9 +308,15 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         Data::Enum(data) => {
             // An enum is a command group: only its name, description, aliases (as a CLI),
             // version, middleware, and examples apply.
-            if let Some((key, span)) =
-                attrs.first(&["destructive", "hint", "output", "read_only", "usage"])
-            {
+            if let Some((key, span)) = attrs.first(&[
+                "destructive",
+                "hint",
+                "idempotent",
+                "open_world",
+                "output",
+                "read_only",
+                "usage",
+            ]) {
                 return Err(syn::Error::new(
                     *span,
                     format!("`{key}` describes a command, but an enum is a command group"),

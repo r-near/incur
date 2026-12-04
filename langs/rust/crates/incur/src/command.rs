@@ -504,6 +504,10 @@ where
 
 /// A command definition.
 #[derive(Clone, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Each marks an independent trait of the command."
+)]
 pub struct Command {
     /// Alternative names.
     pub(crate) aliases: Vec<String>,
@@ -513,6 +517,10 @@ pub struct Command {
     pub(crate) destructive: bool,
     /// Whether the command only reads state.
     pub(crate) read_only: bool,
+    /// Whether running the command twice with the same input has the effect of running it once.
+    pub(crate) idempotent: bool,
+    /// Whether the command reaches services outside the CLI, such as a network.
+    pub(crate) open_world: bool,
     /// Description.
     pub(crate) description: Option<String>,
     /// Environment schema.
@@ -644,6 +652,24 @@ impl Command {
     #[must_use]
     pub fn read_only(mut self) -> Self {
         self.read_only = true;
+        self
+    }
+
+    /// Marks the command as idempotent: running it again with the same input has no further
+    /// effect. With [`Mcp::command_hints`](crate::Mcp::command_hints), its MCP tool gets
+    /// `idempotentHint: true`.
+    #[must_use]
+    pub fn idempotent(mut self) -> Self {
+        self.idempotent = true;
+        self
+    }
+
+    /// Marks the command as reaching services outside the CLI, such as a network or an API.
+    /// With [`Mcp::command_hints`](crate::Mcp::command_hints), its MCP tool gets
+    /// `openWorldHint: true`.
+    #[must_use]
+    pub fn open_world(mut self) -> Self {
+        self.open_world = true;
         self
     }
 

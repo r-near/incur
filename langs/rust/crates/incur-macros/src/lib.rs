@@ -35,6 +35,8 @@ use syn::{
 /// - `#[incur(count)]` counts repeated flags, such as `-vvv`.
 /// - `#[incur(deprecated)]` marks an option as deprecated.
 /// - `#[incur(min = 1, max = 10)]` bounds a number, string length, or array length.
+/// - `#[incur(validate = path)]` checks a value with `fn(&serde_json::Value) -> Result<(), String>`
+///   once it matches the field's type, on the command line, in prompts, MCP, and HTTP.
 /// - `#[incur(default)]` and `#[incur(default = expr)]` set the default the schema reports,
 ///   which parsing fills in before deserializing.
 /// - `#[incur(coerce)]` converts input to a number or boolean first, as `z.coerce` does.
@@ -71,8 +73,9 @@ pub fn derive_schema(input: TokenStream) -> TokenStream {
 ///   them.
 /// - `#[incur(name = "...")]` names the command. Defaults to the kebab-case variant name.
 /// - `#[incur(aliases = ["..."])]` adds alternative command names.
-/// - `#[incur(destructive)]` marks the command as destructive, and `#[incur(read_only)]` as
-///   changing nothing.
+/// - `#[incur(destructive)]` marks the command as destructive, `#[incur(read_only)]` as
+///   changing nothing, `#[incur(idempotent)]` as safe to repeat, and `#[incur(open_world)]` as
+///   reaching services outside the CLI.
 /// - `#[incur(hint = "...")]` adds guidance shown after examples.
 /// - `#[incur(output = Type)]` sets the output schema from a `Schema` type.
 /// - `#[incur(middleware = path)]`, repeatable, adds command middleware, which runs after CLI,
@@ -284,6 +287,9 @@ fn field_schema(
     if let Some(max) = attrs.max {
         modifiers.push(quote!(.map(|ty| ty.max(#max))));
     }
+    if let Some(validate) = attrs.validate {
+        modifiers.push(quote!(.map(|ty| ty.validate(#validate))));
+    }
     if let Some(alias) = attrs.alias {
         modifiers.push(quote!(.alias(#alias)));
     }
@@ -363,6 +369,8 @@ struct FieldAttrs {
     max: Option<f64>,
     /// Lower bound.
     min: Option<f64>,
+    /// A `fn(&Value) -> Result<(), String>` check.
+    validate: Option<Expr>,
     /// Explicit name.
     rename: Option<String>,
     /// Whether the field is absent from input.
@@ -453,6 +461,8 @@ impl FieldAttrs {
                         out.min = Some(number(&meta.value()?.parse()?)?);
                     } else if meta.path.is_ident("max") {
                         out.max = Some(number(&meta.value()?.parse()?)?);
+                    } else if meta.path.is_ident("validate") {
+                        out.validate = Some(meta.value()?.parse()?);
                     } else {
                         return Err(meta.error("unknown incur attribute"));
                     }

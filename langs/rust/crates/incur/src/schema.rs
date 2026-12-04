@@ -69,6 +69,24 @@ pub struct Type {
     pub(crate) coerce: bool,
     /// The `x-mcp-header` name MCP clients mirror the field into, as `.meta()` adds it.
     pub(crate) header: Option<String>,
+    /// A check a value runs once it matches the kind, from [`Type::validate`].
+    pub(crate) validate: Option<Validator>,
+}
+
+/// A check from [`Type::validate`].
+#[derive(Clone, Copy)]
+pub(crate) struct Validator(fn(&Value) -> Result<(), String>);
+
+impl std::fmt::Debug for Validator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Validator")
+    }
+}
+
+impl PartialEq for Validator {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::fn_addr_eq(self.0, other.0)
+    }
 }
 
 /// What a schema converted from JSON Schema, such as an OpenAPI parameter or a remote MCP
@@ -166,6 +184,7 @@ impl Type {
             converted: None,
             coerce: false,
             header: None,
+            validate: None,
         }
     }
 
@@ -207,6 +226,30 @@ impl Type {
     #[must_use]
     pub fn deprecated(mut self) -> Self {
         self.deprecated = true;
+        self
+    }
+
+    /// Adds a check that runs once a value matches the schema, wherever incur validates it:
+    /// the command line, prompt answers and [`MissingField::check`](crate::MissingField::check),
+    /// MCP tool calls, and HTTP. An error fails validation with its message, as a `custom`
+    /// issue, as Zod's `.refine()` does. JSON Schema output does not change.
+    ///
+    /// ```
+    /// use incur::Schema;
+    /// use serde_json::Value;
+    ///
+    /// fn account(value: &Value) -> Result<(), String> {
+    ///     match value.as_str() {
+    ///         Some(id) if id.ends_with(".near") => Ok(()),
+    ///         _ => Err("Expected an account ID such as bob.near".into()),
+    ///     }
+    /// }
+    ///
+    /// let ty = String::schema().validate(account);
+    /// ```
+    #[must_use]
+    pub fn validate(mut self, check: fn(&Value) -> Result<(), String>) -> Self {
+        self.validate = Some(Validator(check));
         self
     }
 
@@ -516,6 +559,8 @@ pub(crate) enum IssueKind {
     /// No member of a union accepts the value: the issues of each member, with paths relative
     /// to the union.
     InvalidUnion(Vec<Vec<Issue>>),
+    /// A [`Type::validate`] check failed.
+    Custom,
 }
 
 impl Issue {
@@ -528,6 +573,7 @@ impl Issue {
             IssueKind::TooBig { .. } => "too_big",
             IssueKind::TooSmall { .. } => "too_small",
             IssueKind::InvalidUnion(_) => "invalid_union",
+            IssueKind::Custom => "custom",
         }
     }
 
@@ -558,6 +604,9 @@ impl Issue {
                 out.insert("code".into(), self.code().into());
                 out.insert("format".into(), (*format).into());
                 out.insert("pattern".into(), pattern.clone().into());
+            }
+            IssueKind::Custom => {
+                out.insert("code".into(), self.code().into());
             }
             IssueKind::InvalidUnion(errors) => {
                 out.insert("code".into(), self.code().into());
@@ -657,10 +706,33 @@ fn coerce(kind: &Kind, value: Option<&Value>) -> Value {
     crate::parser::number_value(number)
 }
 
-/// Validates `value` against `ty`, applying defaults and stripping unknown object keys.
+/// Validates `value` against `ty`, applying defaults and stripping unknown object keys, then
+/// runs the type's [`Type::validate`] check on a present value that matched.
 ///
 /// Returns `None` when an optional value is absent.
 pub(crate) fn parse(
+    ty: &Type,
+    value: Option<&Value>,
+    path: &mut Vec<Value>,
+    issues: &mut Vec<Issue>,
+) -> Option<Value> {
+    let before = issues.len();
+    let parsed = parse_kind(ty, value, path, issues);
+    if let (Some(Validator(check)), Some(_), Some(parsed)) = (ty.validate, value, &parsed)
+        && issues.len() == before
+        && let Err(message) = check(parsed)
+    {
+        issues.push(Issue {
+            kind: IssueKind::Custom,
+            message,
+            path: path.clone(),
+        });
+    }
+    parsed
+}
+
+/// Validates `value` against the kind of `ty`.
+fn parse_kind(
     ty: &Type,
     value: Option<&Value>,
     path: &mut Vec<Value>,
