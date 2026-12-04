@@ -579,10 +579,27 @@ fn prompt_missing_can_cancel() {
         .usage_exit_code(2)
         .prompt_missing(|_| Answer::Cancel)
         .cancel_exit_code(1)
-        .error_renderer(|failure| format!("{} in {:?}", failure.error.code, failure.command));
+        .error_renderer(|failure| {
+            format!(
+                "{} in {:?}, canceled: {}",
+                failure.error.code, failure.command, failure.canceled
+            )
+        });
     let canceled = tty(&cli, &["deploy"]);
     assert_eq!(canceled.exit, 1);
-    assert_eq!(canceled.stdout, "CANCELED in Some(\"deploy\")\n");
+    assert_eq!(
+        canceled.stdout,
+        "CANCELED in Some(\"deploy\"), canceled: true\n"
+    );
+    // A handler's own `CANCELED` error is not a canceled prompt.
+    let declined = cli.command(
+        "confirm",
+        Command::new().run(|_: Context| Err::<Value, _>(Error::new("CANCELED", "canceled"))),
+    );
+    assert_eq!(
+        tty(&declined, &["confirm"]).stdout,
+        "CANCELED in Some(\"confirm\"), canceled: false\n"
+    );
     // Skipping leaves the fields missing, as `None` does.
     let skipped = run(
         &base().prompt_missing(|_| Answer::Skip),
@@ -604,11 +621,16 @@ fn prompt_missing_can_cancel() {
 fn missing_fields_check_answers() {
     let (cli, seen) = prompted(|_| None);
     run(&cli, &["deploy"]);
+    tty(&cli, &["deploy"]);
+    tty(&cli, &["deploy", "--json"]);
     let seen = seen.lock().unwrap();
     assert_eq!(
         seen[0].stdin_tty,
         std::io::IsTerminal::is_terminal(&std::io::stdin())
     );
+    // Output is for a person only on a terminal without a format.
+    let people = seen.iter().map(|m| (m.tty, m.human)).collect::<Vec<_>>();
+    assert_eq!(people, [(false, false), (true, true), (true, false)]);
     let [target, replicas] = &seen[0].fields[..] else {
         panic!("{:?}", seen[0].fields)
     };
@@ -624,4 +646,124 @@ fn missing_fields_check_answers() {
         target.check(&json!(1)),
         Err("Invalid input: expected string, received number".into())
     );
+}
+
+/// Accepts an account ID that ends in `.near`.
+fn account(value: &Value) -> Result<(), String> {
+    match value.as_str() {
+        Some(id) if id.strip_suffix(".near").is_some() => Ok(()),
+        _ => Err("Expected an account ID such as bob.near".into()),
+    }
+}
+
+#[derive(Deserialize, Schema)]
+struct SendArgs {
+    /// Who receives
+    #[incur(validate = account)]
+    to: String,
+}
+
+#[derive(Deserialize, Schema)]
+struct SendOptions {
+    /// Who pays
+    #[incur(validate = account)]
+    from: Option<String>,
+}
+
+#[test]
+fn fields_run_their_own_checks() {
+    let missing = Arc::new(Mutex::new(Vec::new()));
+    let sink = missing.clone();
+    let cli = Cli::new("tool")
+        .update(false)
+        .sync(false)
+        .command(
+            "send",
+            Command::new().run(|c: Context<SendArgs, SendOptions>| json!({ "to": c.args.to, "from": c.options.from })),
+        )
+        .prompt_missing(move |m| {
+            sink.lock().unwrap().push(m.clone());
+            Answer::Skip
+        })
+        .mcp(Mcp::new().discovery(incur::mcp::Discovery::Direct));
+    assert_eq!(run(&cli, &["send", "bob.near", "--json"]).exit, 0);
+    let bad = run(&cli, &["send", "bob", "--json"]);
+    assert_eq!(bad.exit, 1);
+    assert!(
+        bad.stdout.contains("\"code\": \"custom\""),
+        "{}",
+        bad.stdout
+    );
+    assert!(
+        bad.stdout
+            .contains("Expected an account ID such as bob.near")
+    );
+    // Options, and only when they are passed.
+    assert_eq!(
+        run(&cli, &["send", "bob.near", "--from", "x", "--json"]).exit,
+        1
+    );
+    // A prompt's check runs it too.
+    run(&cli, &["send"]);
+    let field = &missing.lock().unwrap()[0].fields[0];
+    assert_eq!(field.check(&json!("bob.near")), Ok(json!("bob.near")));
+    assert_eq!(
+        field.check(&json!("bob")),
+        Err("Expected an account ID such as bob.near".into())
+    );
+    // A value of the wrong type fails on its type, without the check.
+    assert_eq!(
+        field.check(&json!(1)),
+        Err("Invalid input: expected string, received number".into())
+    );
+    // So do MCP calls.
+    let init = r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#;
+    let call = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send","arguments":{"to":"bob"}}}"#;
+    let mcp = serve(
+        &cli,
+        &["--mcp"],
+        false,
+        &[
+            init,
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            call,
+        ],
+    );
+    assert!(
+        mcp.stdout
+            .contains("Expected an account ID such as bob.near"),
+        "{}",
+        mcp.stdout
+    );
+    assert!(mcp.stdout.contains("isError"), "{}", mcp.stdout);
+    // The check is part of the type: equal only to the same check.
+    let ty = String::schema().validate(account);
+    assert_eq!(ty, String::schema().validate(account));
+    assert_ne!(ty, String::schema());
+    assert!(format!("{ty:?}").contains("validate: Some(Validator)"));
+}
+
+#[test]
+fn empty_renderer_output_writes_nothing() {
+    let cli = base()
+        .help_renderer(|_| String::new())
+        .error_renderer(|_| String::new())
+        .output_renderer(|_| String::new());
+    for argv in [
+        &["--help"][..],
+        &["deploy"],
+        &["deploy", "prod", "--replicas", "2"],
+        &["nope"],
+    ] {
+        let ran = tty(&cli, argv);
+        assert_eq!(
+            (ran.stdout.as_str(), ran.stderr.as_str()),
+            ("", ""),
+            "{argv:?}"
+        );
+    }
+    // Plain output keeps its lines.
+    assert!(!tty(&base(), &["--help"]).stdout.is_empty());
+    // The process's standard input, for `Io::stdin`.
+    assert_eq!(format!("{:?}", incur::Stdin::default()), "Stdin { .. }");
 }

@@ -721,7 +721,7 @@ fn bare_mcp_stays_hidden_when_parsing() {
 #[incur(name = "wallet")]
 enum Wallet {
     /// Show the balance
-    #[incur(read_only)]
+    #[incur(read_only, idempotent, open_world)]
     Balance,
     /// Delete the wallet
     #[incur(destructive)]
@@ -845,8 +845,137 @@ fn command_hints_annotate_mcp_tools() {
             ),
         None,
     ));
-    assert_eq!(derived["balance"], json!({ "readOnlyHint": true }));
+    assert_eq!(
+        derived["balance"],
+        json!({ "readOnlyHint": true, "idempotentHint": true, "openWorldHint": true })
+    );
     assert_eq!(derived["wipe"]["destructiveHint"], true);
+
+    // Idempotent and open-world commands, with no other hint.
+    let cli = base()
+        .command(
+            "sync",
+            Command::new().idempotent().run(|_: Context| json!(1)),
+        )
+        .command(
+            "fetch",
+            Command::new().open_world().run(|_: Context| json!(1)),
+        );
+    let hinted = annotations(&mcp_session(&direct(cli), None));
+    assert_eq!(hinted["sync"], json!({ "idempotentHint": true }));
+    assert_eq!(hinted["fetch"], json!({ "openWorldHint": true }));
+}
+
+#[test]
+fn full_manifests_mark_how_commands_behave() {
+    let cli = Wallet::cli()
+        .update(false)
+        .sync(false)
+        .handle(|_: Wallet, _| async { Ok::<_, Error>(json!(1)) })
+        .manifest_details(true);
+    let manifest = parsed(&run(&cli, &["--llms-full", "--format", "json"]).stdout);
+    let command = |name: &str| {
+        manifest["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|command| command["name"] == name)
+            .unwrap()
+            .clone()
+    };
+    let balance = command("balance");
+    assert_eq!(
+        (
+            &balance["readOnly"],
+            &balance["idempotent"],
+            &balance["openWorld"]
+        ),
+        (&json!(true), &json!(true), &json!(true))
+    );
+    assert_eq!(balance.get("destructive"), None);
+    let wipe = command("wipe");
+    assert_eq!(wipe["destructive"], true);
+    assert_eq!(wipe.get("readOnly"), None);
+    // A command marked destructive too is not read-only.
+    let both = base().manifest_details(true).command(
+        "burn",
+        Command::new()
+            .destructive()
+            .read_only()
+            .run(|_: Context| json!(1)),
+    );
+    let manifest = parsed(&run(&both, &["--llms-full", "--format", "json"]).stdout);
+    let burn = manifest["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|command| command["name"] == "burn")
+        .unwrap()
+        .clone();
+    assert_eq!(burn.get("readOnly"), None);
+}
+
+#[test]
+fn compact_errors_and_inline_details() {
+    let pending = || {
+        Command::new().run(|_: Context| {
+            Err::<Value, _>(
+                Error::new("TX_PENDING", "Still pending")
+                    .details(json!({ "txHash": "8xK2", "code": "ignored" }))
+                    .cta(incur::CtaBlock::new(["status 8xK2"])),
+            )
+        })
+    };
+    let odd = || {
+        Command::new()
+            .run(|_: Context| Err::<Value, _>(Error::new("ODD", "Odd details").details(json!([1]))))
+    };
+    let cli = machine()
+        .error_envelope("error")
+        .compact_errors(true)
+        .inline_error_details(true)
+        .command("pending", pending())
+        .command("odd", odd());
+    let ran = run(&cli, &["pending"]);
+    assert_eq!(
+        ran.stderr,
+        "{\"error\":{\"code\":\"TX_PENDING\",\"message\":\"Still pending\",\"cta\":{\"description\":\"Suggested command:\",\"commands\":[{\"command\":\"tool status 8xK2\"}]},\"txHash\":\"8xK2\"}}\n",
+        "{ran}"
+    );
+    // Details that are not an object stay under `details`.
+    assert_eq!(
+        run(&cli, &["odd"]).stderr,
+        "{\"error\":{\"code\":\"ODD\",\"message\":\"Odd details\",\"details\":[1]}}\n"
+    );
+    // Usage errors, unknown commands and built-ins, and errors before a command are one line.
+    for argv in [
+        &["greet"][..],
+        &["nope"],
+        &["mcp", "ad"],
+        &["--format", "bogus"],
+    ] {
+        let ran = run(&cli, argv);
+        assert_eq!(ran.stderr.lines().count(), 1, "{ran}");
+        assert!(ran.stderr.starts_with("{\"error\":{\"code\":"), "{ran}");
+    }
+    // Data stays pretty-printed, and other formats keep their layout.
+    assert!(run(&cli, &["greet", "x"]).stdout.contains("\n  \"hello\""));
+    let yaml = run(&cli, &["fail", "--format", "yaml"]).stderr;
+    assert!(yaml.starts_with("error:\n"), "{yaml}");
+    // MCP keeps details under `_meta.error.details`.
+    let lines = session("pending");
+    let lines = lines.iter().map(String::as_str).collect::<Vec<_>>();
+    let direct = cli.mcp(Mcp::new().discovery(incur::mcp::Discovery::Direct));
+    let mcp = run_with(&direct, &["--mcp"], false, &[], &lines);
+    assert!(
+        mcp.stdout
+            .contains(r#""details":{"txHash":"8xK2","code":"ignored"}"#),
+        "{mcp}"
+    );
+    // Off by default.
+    let plain = machine().command("pending", pending());
+    let ran = run(&plain, &["pending"]);
+    assert!(ran.stderr.contains("\n  \"details\": {"), "{ran}");
 }
 
 #[test]
