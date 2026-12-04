@@ -249,7 +249,7 @@ my-cli --llms
 
 `.sync(SkillSync::new())` tunes generated skills (depth, include globs, suggestions), `.mcp(Mcp::new())` the MCP server (discovery mode, filters, instructions), and `.package(..)` names the package that generated commands run. See [agent discovery](https://github.com/wevm/incur#agent-discovery).
 
-The MCP server defaults to `Discovery::Progressive`: `tools/list` shows four catalog tools that search, describe, and call commands, so clients load schemas on demand. `.mcp(Mcp::new().discovery(Discovery::Direct))` lists every command as its own tool with its full input schema instead. `Mcp::new().serve_bare(true)` makes a bare `my-cli mcp` serve stdio like `--mcp`, which is how agent configs often register stdio servers. `Mcp::new().command_hints(true)` turns `#[incur(destructive)]` into `destructiveHint: true` (and `readOnlyHint: false`) and `#[incur(read_only)]` into `readOnlyHint: true`, so progressive discovery runs read-only commands through `call_read_tool`; annotations set with `Tool::annotations` win.
+The MCP server defaults to `Discovery::Progressive`: `tools/list` shows four catalog tools that search, describe, and call commands, so clients load schemas on demand. `.mcp(Mcp::new().discovery(Discovery::Direct))` lists every command as its own tool with its full input schema instead. `Mcp::new().serve_bare(true)` makes a bare `my-cli mcp` serve stdio like `--mcp`, which is how agent configs often register stdio servers. `Mcp::new().command_hints(true)` turns `#[incur(destructive)]` into `destructiveHint: true` (and `readOnlyHint: false`) and `#[incur(read_only)]` into `readOnlyHint: true`, `#[incur(idempotent)]` into `idempotentHint: true`, and `#[incur(open_world)]` into `openWorldHint: true` (the builder methods are `Command::destructive`, `read_only`, `idempotent`, and `open_world`), so progressive discovery runs read-only commands through `call_read_tool`; annotations set with `Tool::annotations` win.
 
 ### Call-to-actions
 
@@ -347,6 +347,8 @@ enum Wallet {
 }
 ```
 
+A field checks its own values with `#[incur(validate = path)]`, where `path` is a `fn(&serde_json::Value) -> Result<(), String>` that runs once the value matches the field's type, such as an account ID format for a string. It runs on the command line, in prompts and `MissingField::check`, over MCP, and over HTTP, and its message fails validation as a `custom` issue, as Zod's `.refine()` does; `Type::validate` adds one to a schema built by hand.
+
 Options can't take the name of a built-in flag, such as `--format` or `--json`, or of another option, since incur would read the flag first. A derived command fails to compile, naming the option and both sides; other commands panic when they're registered.
 
 A group's options follow the command words, as every command's options do. For an option that every command shares and that people type before the command, such as `--network`, use `.globals::<T>()` instead: global options parse anywhere on the line, show on every command's help under "Custom Global Options", and handlers read them with `c.globals::<T>()`. `--llms` and `--llms-full` list them once at the root, under `globals`, and a command's `--schema` beside its `options`; a command's own options leave them out. Every MCP tool's input schema includes them, after the command's own fields. Flatten what only some commands take, so the rest don't show it.
@@ -357,7 +359,7 @@ Every CLI gets `--filter-output`, `--format`, `--full-output`, `--help`, `--llms
 
 ### Output for scripts and agents
 
-By default, output matches the TypeScript package: errors go to stdout, usage errors exit 1, and piped output is TOON. Four opt-in settings change that for the CLI process; MCP and HTTP results are unchanged.
+By default, output matches the TypeScript package: errors go to stdout, usage errors exit 1, and piped output is TOON. Six opt-in settings change that for the CLI process; MCP and HTTP results are unchanged.
 
 ```rust
 use incur::{Cli, Format};
@@ -366,12 +368,14 @@ let cli = Cli::new("my-cli")
     .errors_to_stderr(true) // error envelopes and messages on stderr, data on stdout
     .usage_exit_code(2) // unknown commands and flags, invalid arguments and options
     .piped_format(Format::Json) // when stdout isn't a terminal and no --format is given
-    .error_envelope("error"); // {"error": {"code": ..., "message": ...}}
+    .error_envelope("error") // {"error": {"code": ..., "message": ...}}
+    .compact_errors(true) // JSON errors on one line
+    .inline_error_details(true); // details' fields on the error, not under `details`
 ```
 
-The piped format applies to `--llms` and `--llms-full` too, which stay Markdown on a terminal. A machine-readable error is `code`, `message`, and whichever of `hint`, `retryable`, `fieldErrors`, and `details` are set, in that order; `Error::to_value` returns the same object. `Error::details(json!({ "hash": hash }))` attaches data for agents, such as a pending transaction's hash; MCP tool errors carry it as `_meta.error.details`.
+The piped format applies to `--llms` and `--llms-full` too, which stay Markdown on a terminal. A machine-readable error is `code`, `message`, and whichever of `hint`, `retryable`, `fieldErrors`, and `details` are set, in that order; `Error::to_value` returns the same object. `Error::details(json!({ "hash": hash }))` attaches data for agents, such as a pending transaction's hash; MCP tool errors carry it as `_meta.error.details`, which `inline_error_details` leaves alone. `compact_errors` writes JSON errors on one line, so a script gets one error per line of stderr; data, other formats, and `--full-output` keep their layout.
 
-A handler can also write its output and still exit non-zero, such as a transaction that landed but failed: `incur::ok(receipt).exit_code(4)`. `c.transport` says what the command runs through: `Transport::Cli`, `Transport::Http`, or `Transport::Mcp`. Under MCP over stdio, standard input and output carry JSON-RPC, so a command must not read secrets from stdin there.
+A handler can also write its output and still exit non-zero, such as a transaction that landed but failed: `incur::ok(receipt).exit_code(4)`. `serve_with` takes your own `Io`; pass an `incur::Stdin` as its `stdin` so `--mcp` and a bare `mcp` can serve stdio, since the process's input is read only once a command asks for it. `c.transport` says what the command runs through: `Transport::Cli`, `Transport::Http`, or `Transport::Mcp`. Under MCP over stdio, standard input and output carry JSON-RPC, so a command must not read secrets from stdin there.
 
 ### Config file
 
@@ -445,7 +449,7 @@ let cli = Cli::new("my-cli")
     .output_renderer(|success| success.data.to_string())
     // Required arguments and options the invocation left out, before incur reports them
     .prompt_missing(|missing| {
-        missing.tty.then(|| {
+        (missing.human && missing.stdin_tty).then(|| {
             let mut values = Map::new();
             for field in &missing.fields {
                 values.insert(field.name.clone(), Value::from("answer"));
@@ -454,11 +458,12 @@ let cli = Cli::new("my-cli")
         })
     })
     // The CLI's identity and group descriptions in the JSON manifest, argument and option
-    // schemas in `--llms`, and aliases, hints, and destructive flags in `--llms-full`
+    // schemas in `--llms`, and aliases, hints, and `destructive`, `readOnly`, `idempotent`,
+    // and `openWorld` flags in `--llms-full`
     .manifest_details(true);
 ```
 
-A prompt returns values, `Answer::Skip` to leave the fields missing, or `Answer::Cancel` when the person presses Esc or Ctrl-C, which fails the command with code `CANCELED` and exit code 130 (`.cancel_exit_code(n)` changes it) without running middleware. `field.check(&answer)` validates one answer the way incur will, so a prompt can ask again right away, and `missing.stdin_tty` says whether the process's standard input is a terminal.
+A prompt returns values, `Answer::Skip` to leave the fields missing, or `Answer::Cancel` when the person presses Esc or Ctrl-C, which fails the command with code `CANCELED` and exit code 130 (`.cancel_exit_code(n)` changes it) without running middleware. `failure.canceled` tells that cancel from a handler's own `CANCELED` error. `field.check(&answer)` validates one answer the way incur will, so a prompt can ask again right away. `missing.human` says whether output is for a person (a terminal without `--format` or `--json`), and `missing.stdin_tty` whether the process's standard input is a terminal. A renderer that returns an empty string writes nothing, not an empty line.
 
 [`incur::help::Help`](https://docs.rs/incur/latest/incur/help/struct.Help.html) holds every section incur prints, already resolved, and `Help::render` returns the default text. `help.name` is the full command line, such as `my-cli pr list`, while each entry in `help.commands` is named without its group's path and carries its kind, arguments, options, and examples; flags and arguments carry their schema in `ty`. After a validation error, the renderer gets the command's help with `help.problems` set, and its text goes where errors go (stdout, or stderr with `errors_to_stderr`). Examples in `help.examples` and in each entry are full command lines; a group gets its own with `Cli::example` or `#[incur(example = "...")]` on an enum. `help.builtin` marks help for `completions`, `mcp`, and `skills`. A hook may call back into incur, such as running `--llms` on the CLI. Renderers run only when stdout is a terminal and no `--format` is passed, and `--full-output` skips the output and error renderers to print the envelope an agent gets. `help.terminal` and `failure.terminal` say whether `NO_COLOR` or `TERM=dumb` rule out color, or a non-terminal stderr when errors go there, how many colors `COLORTERM` and `TERM` allow, and the `COLUMNS` width when the shell exports it. `failure.exit_code` is the code the process exits with, and `failure.usage` marks errors in the invocation itself, such as an unknown flag. The [`incur-style`](crates/incur-style) crate is a pair of these renderers in the style of Charm's fang for Go: uppercase section titles, the program name and command words in their own colors, usage and examples in a padded block, command lists with each command's usage, wrapped columns, and an `ERROR` badge, with fang's own colors in `Theme::fang()` and `Theme::fang_light()`, other themes, badges per error code, and `NO_COLOR` support.
 
