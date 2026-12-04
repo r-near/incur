@@ -425,7 +425,7 @@ See [serve CLIs as APIs](https://github.com/wevm/incur#serve-clis-as-apis).
 
 ### Update notices
 
-Human TTY runs check for a newer version in the background and suggest `my-cli --update`, which updates the package with npm, pnpm, or Bun. `.update(Update::new().check(..).install(..))` customizes both, and `.update(false)` disables them. See [update notices](https://github.com/wevm/incur#update-notices).
+Human TTY runs check for a newer version in the background and suggest `my-cli --update`, which updates the package with npm, pnpm, or Bun. The default checks npm for a package named after the CLI, so a Rust binary not published to npm probably wants `.update(false)`. `.update(Update::new().check(..).install(..))` customizes both, and `.update(false)` disables them. See [update notices](https://github.com/wevm/incur#update-notices).
 
 ### Styled help and errors, prompts, and manifest details
 
